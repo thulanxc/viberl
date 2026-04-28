@@ -1,0 +1,80 @@
+# GSM8K training config — real training with a small model.
+#
+# Requires: one CUDA-capable GPU, `pip install -e ".[vllm]"`, and network
+# access to download the model and dataset.
+#
+# This is deliberately sized for a single 24 GB GPU (Qwen2.5-0.5B-Instruct).
+# If you have more memory, scale up model.name, rollout.num_rollouts_per_step,
+# and training.micro_batch_size.
+#
+# Run:
+#   viberl train examples/gsm8k/config.yaml
+#
+# Known rough edges at Phase 0:
+# - Weight sync is set to "mock" here because the real cuda_ipc / bucketed_nccl
+#   paths in FSDP2Backend are not yet wired end-to-end. This means the vLLM
+#   inference server will not actually see updated weights — you'll get the
+#   initial-policy rollouts the whole time. Real training requires the
+#   Phase-1 weight sync wiring. See docs/phase-1-plan.md once it lands.
+
+model:
+  name: "Qwen/Qwen2.5-0.5B-Instruct"
+  tokenizer_name: null   # default to model.name
+  trust_remote_code: false
+  dtype: "bfloat16"
+
+training:
+  backend: "fsdp2"
+  num_gpus: 1                   # single-GPU is enough for 0.5B; multi-GPU FSDP2 is Phase-1
+  learning_rate: 5.0e-7         # TODO: verify — common small-model GRPO starting point
+  weight_decay: 0.0
+  grad_clip: 1.0
+  micro_batch_size: 4
+  gradient_accumulation_steps: 2    # effective batch = 8
+  num_steps: 200
+  warmup_steps: 10
+  seed: 42
+  fsdp2_reshard_after_forward: true
+  fsdp2_cpu_offload: false
+
+inference:
+  engine: "vllm"
+  weight_sync: "colocated_state_dict"   # real in-process handoff; policy actually updates
+  # ``tensor_parallel_size`` MUST be ≤ ``training.num_gpus`` (top-level
+  # validator enforces this). For 0.5B on one GPU, TP=1 is enough; raise
+  # to 2 only after also raising ``training.num_gpus`` to 2.
+  tensor_parallel_size: 1
+  gpu_memory_utilization: 0.55          # leave headroom for the trainer on a shared GPU
+  max_model_len: 4096
+  enable_prefix_caching: true
+
+rollout:
+  num_rollouts_per_step: 64
+  group_size: 8
+  max_response_tokens: 512
+  temperature: 0.7
+  top_p: 0.95
+  max_turns: 1
+  max_staleness_steps: 4
+
+loss:
+  flavor: "grpo"
+  is_correction: "tis"
+  clip_ratio: 0.2
+  tis_max_ratio: 2.0
+  kl_coef: 0.01            # TODO: verify — small KL coefficient stabilises early training
+  kl_type: "k3"
+  advantage_normalize: true
+  entropy_coef: 0.0
+
+env:
+  name: "gsm8k"
+  split: "train"
+  seed: 42
+
+observability:
+  run_name: "gsm8k_qwen25_05b"
+  output_dir: "runs"
+  wandb_enabled: false
+  log_every_n_steps: 1
+  save_every_n_steps: 100

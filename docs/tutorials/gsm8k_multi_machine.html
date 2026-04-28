@@ -1,0 +1,368 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>viberl · GSM8K 多机训练教程</title>
+<style>
+:root {
+  --bg: #fbfaf7;
+  --panel: #ffffff;
+  --text: #2d3748;
+  --muted: #718096;
+  --h1: #1a365d;
+  --h2: #2b6cb0;
+  --h3: #2c7a7b;
+  --code-bg: #edf2f7;
+  --code-text: #2d3748;
+  --inline-bg: #e6fffa;
+  --inline-text: #234e52;
+  --link: #3182ce;
+  --tip-bg: #f0fff4;
+  --tip-border: #38a169;
+  --warn-bg: #fffaf0;
+  --warn-border: #d69e2e;
+  --note-bg: #ebf8ff;
+  --note-border: #3182ce;
+  --border: #e2e8f0;
+}
+* { box-sizing: border-box; }
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", Helvetica, Arial, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  line-height: 1.8;
+  margin: 0;
+  padding: 0 0 80px 0;
+  font-size: 16px;
+}
+.wrap { max-width: 880px; margin: 0 auto; padding: 48px 32px; }
+h1 { color: var(--h1); font-size: 2.2rem; margin: 0 0 8px 0; font-weight: 700; letter-spacing: -0.01em; }
+.sub { color: var(--muted); font-size: 1.05rem; margin-bottom: 32px; }
+h2 { color: var(--h2); font-size: 1.4rem; margin: 48px 0 16px 0; padding-bottom: 8px; border-bottom: 2px solid var(--border); font-weight: 650; }
+h3 { color: var(--h3); font-size: 1.1rem; margin: 24px 0 8px 0; font-weight: 600; }
+p { margin: 12px 0; }
+a { color: var(--link); text-decoration: none; }
+a:hover { text-decoration: underline; }
+ul, ol { margin: 8px 0; padding-left: 28px; }
+li { margin: 4px 0; }
+code { background: var(--inline-bg); color: var(--inline-text); padding: 2px 6px; border-radius: 4px; font-family: "SF Mono", Menlo, Monaco, Consolas, monospace; font-size: 0.9em; }
+pre { background: var(--code-bg); color: var(--code-text); padding: 16px 18px; border-radius: 8px; overflow-x: auto; border: 1px solid var(--border); margin: 16px 0; font-family: "SF Mono", Menlo, Monaco, Consolas, monospace; font-size: 0.88em; line-height: 1.55; }
+pre code { background: transparent; color: inherit; padding: 0; font-size: inherit; }
+.callout { margin: 20px 0; padding: 14px 18px; border-left: 4px solid; border-radius: 4px; font-size: 0.95em; }
+.tip { background: var(--tip-bg); border-color: var(--tip-border); }
+.warn { background: var(--warn-bg); border-color: var(--warn-border); }
+.note { background: var(--note-bg); border-color: var(--note-border); }
+.callout strong { display: block; margin-bottom: 4px; }
+table { border-collapse: collapse; width: 100%; margin: 16px 0; font-size: 0.92em; }
+th, td { text-align: left; padding: 8px 12px; border: 1px solid var(--border); }
+th { background: #f7fafc; font-weight: 600; }
+.toc { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 18px 22px; margin: 24px 0 36px 0; }
+.toc-title { font-weight: 600; color: var(--h2); margin-bottom: 8px; }
+.toc ol { margin: 0; padding-left: 22px; }
+.toc li { margin: 2px 0; }
+.tag { display: inline-block; background: #e6fffa; color: #234e52; padding: 2px 10px; border-radius: 12px; font-size: 0.78em; font-weight: 600; margin-right: 6px; vertical-align: middle; }
+.role { display: inline-block; padding: 2px 10px; border-radius: 4px; font-size: 0.85em; font-weight: 600; margin-right: 8px; }
+.role-head { background: #fef5e7; color: #975a16; }
+.role-worker { background: #ebf8ff; color: #2b6cb0; }
+hr { border: none; border-top: 1px solid var(--border); margin: 40px 0; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<h1>GSM8K · 多机训练教程</h1>
+<div class="sub">
+  <span class="tag">GSM8K</span><span class="tag">多机</span><span class="tag">Ray</span><span class="tag">vLLM + FSDP2</span>
+  在多节点 Ray 集群上跑通 GSM8K GRPO 训练的逐步指南。假设 <code>viberl/</code> 文件夹已经存在于至少一台机器上（其它机器需要同步），但环境都还没装。
+</div>
+
+<div class="toc">
+  <div class="toc-title">目录</div>
+  <ol>
+    <li><a href="#prereq">硬件、网络与节点角色</a></li>
+    <li><a href="#sync-code">把代码同步到所有节点</a></li>
+    <li><a href="#install-uv">每台机器安装 <code>uv</code></a></li>
+    <li><a href="#install-deps">每台机器安装 viberl + Ray</a></li>
+    <li><a href="#start-ray">启动 Ray 集群</a></li>
+    <li><a href="#verify-cluster">验证集群健康</a></li>
+    <li><a href="#config">改 ray config</a></li>
+    <li><a href="#launch">在 head 节点提交训练</a></li>
+    <li><a href="#monitor">观察跨节点状态</a></li>
+    <li><a href="#troubleshoot">常见故障排查</a></li>
+  </ol>
+</div>
+
+<h2 id="prereq">1. 硬件、网络与节点角色</h2>
+
+<p>多机训练把工作分成两类节点：</p>
+
+<ul>
+  <li><span class="role role-head">head</span>跑 Ray 调度器、训练 actor、整个训练循环的总控制流。它需要至少一块 GPU（FSDP2 训练用的）。</li>
+  <li><span class="role role-worker">worker</span>跑 rollout / inference actor，每个 worker 负责一部分 vLLM 推理 + 数据收集。每个节点同样至少一块 GPU。</li>
+</ul>
+
+<p>每个节点都要满足：</p>
+
+<ul>
+  <li><strong>操作系统</strong>：Linux x86_64（最好整个集群版本一致）。</li>
+  <li><strong>GPU</strong>：每台至少一块 NVIDIA 卡，显存 ≥ 24 GB。</li>
+  <li><strong>CUDA 驱动</strong>：≥ 12.1。集群里每台机器的驱动版本要尽量一致——大版本不一致的话 vLLM 在不同节点上行为可能不同。</li>
+  <li><strong>Python</strong>：3.12（<code>uv</code> 自动管，所以不要求系统先装好）。</li>
+  <li><strong>磁盘</strong>：每台 30 GB 可用。如果 <code>~/.cache/huggingface</code> 是各节点本地的（不是共享存储），第一次启动每个节点都会下载模型——预留更多。</li>
+  <li><strong>网络</strong>：节点之间要能在以下端口互通——
+    <ul>
+      <li>head 的 <code>6379</code>（Ray GCS）</li>
+      <li>head 的 <code>10001</code>（Ray dashboard）</li>
+      <li>所有节点的 <code>10002–11000</code> 范围（Ray object store + worker 通信）</li>
+      <li>NCCL 通信端口（默认随机；同子网或开 <code>NCCL_SOCKET_IFNAME</code> 即可）</li>
+    </ul>
+    一个简化办法：所有节点放在同一个 VPC 子网，安全组放开内网全部端口。
+  </li>
+  <li><strong>共享 NFS（可选但强烈推荐）</strong>：把 <code>~/.cache/huggingface</code> 和你的项目目录挂成共享盘，能节省大量重复下载和"代码版本对不齐"的烦恼。</li>
+</ul>
+
+<div class="callout warn">
+  <strong>所有节点必须用完全一样的代码 + 完全一样的依赖版本。</strong>
+  Ray 把训练函数序列化后发到 worker 上反序列化执行；版本不一致 → pickle 失败或 silent 行为差异。<code>uv.lock</code> 钉死了所有版本，但前提是每台都跑 <code>uv sync</code>。
+</div>
+
+<h2 id="sync-code">2. 把代码同步到所有节点</h2>
+
+<p>有三种常见做法，按方便程度排序：</p>
+
+<h3>选项 A：共享文件系统（最省事）</h3>
+
+<p>用 NFS 挂载，让 <code>/Users/richard/vibe_base/viberl/</code>（或你放仓库的位置）在所有节点上都能访问。这样代码、venv、checkpoints 全部自动一致。</p>
+
+<h3>选项 B：rsync 推送</h3>
+
+<p>在 head 节点：</p>
+
+<pre><code>for host in worker1 worker2 worker3; do
+  rsync -a --exclude='.venv' --exclude='runs' --exclude='__pycache__' \
+        /Users/richard/vibe_base/viberl/ \
+        $host:/Users/richard/vibe_base/viberl/
+done</code></pre>
+
+<h3>选项 C：每台机器单独 git clone</h3>
+
+<p>没问题，但要保证 <code>git checkout</code> 是同一个 commit、<code>uv.lock</code> 没改过。</p>
+
+<h2 id="install-uv">3. 每台机器安装 <code>uv</code></h2>
+
+<p>所有节点都跑：</p>
+
+<pre><code>curl -LsSf https://astral.sh/uv/install.sh | sh
+source $HOME/.local/bin/env
+uv --version
+# 期望：uv 0.4.x 或更新</code></pre>
+
+<div class="callout tip">
+  <strong>批量执行的小工具</strong>：
+  把所有节点 IP 写到 <code>~/hosts.txt</code>，然后用 <code>parallel-ssh</code> 或写一个 for 循环 ssh 一遍：
+  <pre><code>for host in $(cat ~/hosts.txt); do
+  ssh $host 'curl -LsSf https://astral.sh/uv/install.sh | sh'
+done</code></pre>
+</div>
+
+<h2 id="install-deps">4. 每台机器安装 viberl + Ray</h2>
+
+<p>所有节点（head 和 worker 都要）：</p>
+
+<pre><code>cd /Users/richard/vibe_base/viberl
+uv sync --extra vllm --extra ray --extra dev</code></pre>
+
+<p><code>--extra ray</code> 会装上 <code>ray[default]&gt;=2.10</code>（解析后是 <code>ray 2.55.1</code>）；和单机的差别就是多了这个 extra。</p>
+
+<div class="callout note">
+  <strong>共享 NFS 的话只用装一次。</strong>
+  如果 venv 也在共享盘上，一台机器跑 <code>uv sync</code> 就行。但要小心 <code>.venv</code> 里有写死路径的 <code>activate</code> 脚本——通常用 <code>uv run</code> 前缀就不会踩这个坑。
+</div>
+
+<p>验证（每个节点都跑）：</p>
+
+<pre><code>uv run python -c "import viberl, ray, vllm; print('ok', viberl, ray.__version__, vllm.__version__)"</code></pre>
+
+<h2 id="start-ray">5. 启动 Ray 集群</h2>
+
+<h3><span class="role role-head">head</span> 节点</h3>
+
+<pre><code>cd /Users/richard/vibe_base/viberl
+RAY_ENABLE_UV_RUN_RUNTIME_ENV=0 \
+uv run ray start --head --port=6379 --dashboard-host=0.0.0.0
+# 输出会包括类似这一行（记录下来）：
+#   --address='10.0.0.5:6379'</code></pre>
+
+<div class="callout warn">
+  <strong>为什么需要 <code>RAY_ENABLE_UV_RUN_RUNTIME_ENV=0</code>？</strong>
+  Ray 2.50+ 引入了基于 uv 的 runtime env hook，会试图在 worker 端重新走一遍 <code>uv run</code>，这个流程在我们的多节点设置下会触发版本解析的混乱。我们走"每台机器自己装好依赖"的路线，所以关掉这个 hook。
+</div>
+
+<h3><span class="role role-worker">worker</span> 节点（每台都执行）</h3>
+
+<p>用 head 输出里的 address：</p>
+
+<pre><code>cd /Users/richard/vibe_base/viberl
+RAY_ENABLE_UV_RUN_RUNTIME_ENV=0 \
+uv run ray start --address='10.0.0.5:6379'
+# 替换成你 head 节点的 address</code></pre>
+
+<h2 id="verify-cluster">6. 验证集群健康</h2>
+
+<p>在 head 节点：</p>
+
+<pre><code>uv run ray status</code></pre>
+
+<p>应该看到所有节点都是 <code>ALIVE</code>，CPU / GPU / 内存的总量是各节点之和。例如：</p>
+
+<pre><code>Resources
+---------------------------------------------------------------
+Usage:
+ 0.0/64.0 CPU
+ 0.0/8.0 GPU
+ 0B/512.0GiB memory
+
+Node status
+---------------------------------------------------------------
+Active:
+ 1 node_xxxxxx   (head, 10.0.0.5)
+ 1 node_yyyyyy   (worker, 10.0.0.6)
+ 1 node_zzzzzz   (worker, 10.0.0.7)</code></pre>
+
+<p>顺手用 dashboard 看一眼：浏览器打开 <code>http://&lt;head-ip&gt;:8265</code>。</p>
+
+<h2 id="config">7. 改 ray config</h2>
+
+<p>仓库里 <code>examples/gsm8k_ray/config.yaml</code> 默认是 mock 配置（CPU 烟雾测试用）。要跑真的训练，按下面改：</p>
+
+<pre><code>model:
+  name: "Qwen/Qwen2.5-0.5B-Instruct"   # 从 "mock" 改成真实模型
+
+training:
+  backend: "fsdp2"                     # 从 "mock" 改成 "fsdp2"
+  num_steps: 200                       # 从 5 改成正常步数
+  micro_batch_size: 4
+  gradient_accumulation_steps: 2
+
+inference:
+  engine: "vllm"                       # 从 "mock" 改成 "vllm"
+  weight_sync: "colocated_state_dict"  # 从 "mock" 改成 "colocated_state_dict"
+  tensor_parallel_size: 2              # 一个 inference worker 用 2 张卡 vLLM TP
+  gpu_memory_utilization: 0.80
+  max_model_len: 4096
+
+rollout:
+  num_rollouts_per_step: 64            # 从 8 改成正常
+  group_size: 8
+
+ray:
+  enabled: true
+  address: "auto"                      # 从 null 改成 "auto"，连接已经启动的集群
+  num_inference_workers: 2             # 多少个 inference 副本（每个用 vLLM TP）
+  num_training_workers: 1              # Phase A 必须是 1
+  num_rollout_workers: 16              # 多少个并发 rollout actor
+  inference_resources_per_worker:
+    num_gpus: 2.0                      # 每个 inference actor 占 2 张卡（匹配 TP=2）
+  training_resources_per_worker:
+    num_gpus: 2.0                      # FSDP2 训练 actor 占 2 张卡
+  rollout_resources_per_worker:
+    num_cpus: 2.0                      # rollout actor 只要 CPU（生成走 inference actor）</code></pre>
+
+<div class="callout note">
+  <strong>资源分配怎么算？</strong>
+  按 GPU 总量来：
+  <ul>
+    <li><code>num_inference_workers × inference_resources_per_worker.num_gpus</code></li>
+    <li>+ <code>num_training_workers × training_resources_per_worker.num_gpus</code></li>
+    <li>≤ 集群里 GPU 总数</li>
+  </ul>
+  例：2 节点 × 8 卡 = 16 张卡。配置 <code>num_inference_workers=2, num_gpus=2</code> + <code>num_training_workers=1, num_gpus=2</code>，占用 6 张；剩下 10 张可以再多加几个 inference worker。
+</div>
+
+<h2 id="launch">8. 在 head 节点提交训练</h2>
+
+<pre><code>cd /Users/richard/vibe_base/viberl
+uv run viberl train-ray examples/gsm8k_ray/config.yaml --address=auto</code></pre>
+
+<p><code>--address=auto</code> 会自动连接到上一步 <code>ray start --head</code> 起的集群。启动顺序：</p>
+
+<ol>
+  <li>Ray 调度器把 actor 分发到各节点（约 5–15 秒，取决于节点数）。</li>
+  <li>每个 inference actor 启动 vLLM 引擎、下载模型（如果 HF 缓存不共享，每个节点下载一次，约 1 分钟）。</li>
+  <li>训练 actor 起 FSDP2 包装模型。</li>
+  <li>rollout actor 开始批量生成，把 trajectory 推到 head 节点的 buffer。</li>
+  <li>head 节点的 trainer 跑训练循环，每步 broadcast 新 weights 给 inference actors。</li>
+</ol>
+
+<div class="callout note">
+  <strong>"在正常工作"长什么样</strong>：
+  日志里能看到 <code>RayTrainer: scheduled N rollout actors / M inference actors</code>。每步打印 <code>step=… buffer/mean_reward=…</code>，曲线和单机版同步上升。
+</div>
+
+<h2 id="monitor">9. 观察跨节点状态</h2>
+
+<p>三个观察面：</p>
+
+<h3>head 节点的指标 JSONL</h3>
+
+<pre><code>tail -f runs/gsm8k_ray_real/metrics.jsonl | jq -c '{step, "buffer/mean_reward", policy_loss}'</code></pre>
+
+<h3>Ray dashboard</h3>
+
+<p>浏览器打开 <code>http://&lt;head-ip&gt;:8265</code>，能看到每个 actor 的存活状态、GPU 利用率、log。</p>
+
+<h3>每个节点的 Ray 日志</h3>
+
+<p>真正出问题时翻这里：</p>
+
+<pre><code># 任意节点
+ls /tmp/ray/session_latest/logs/
+# worker-*.out / worker-*.err / runtime_env_setup-*.log</code></pre>
+
+<h2 id="troubleshoot">10. 常见故障排查</h2>
+
+<h3>worker 节点 <code>ray start --address=...</code> 卡住或失败</h3>
+<p>check：</p>
+<ul>
+  <li>worker 上 <code>telnet &lt;head-ip&gt; 6379</code> 能通吗？不通就是防火墙。</li>
+  <li>head 和 worker 上 Python / uv / Ray 版本是不是完全一致？<code>uv run python --version</code> 和 <code>uv run ray --version</code> 各跑一遍对一下。</li>
+  <li>head 起 <code>ray start</code> 时绑了 <code>--node-ip-address</code>？如果 head 是多网卡的，可能需要指定 <code>--node-ip-address=&lt;内网ip&gt;</code>。</li>
+</ul>
+
+<h3>训练能跑但 reward 不变</h3>
+<p>weight sync 没生效。check：</p>
+<ul>
+  <li>config 里 <code>inference.weight_sync</code> 是不是改成了 <code>"colocated_state_dict"</code> 而不是 <code>"mock"</code>？</li>
+  <li><code>training.backend</code> 是不是 <code>"fsdp2"</code> 而不是 <code>"mock"</code>？</li>
+  <li>head 节点日志里有 <code>swap_weights</code> / <code>broadcast</code> 这些字样吗？没有就是 sync 没被触发。</li>
+</ul>
+
+<h3>NCCL 跨节点初始化超时</h3>
+<p>多机 NCCL 对网卡选取很敏感。强制指定接口：</p>
+<pre><code>export NCCL_SOCKET_IFNAME=eth0   # 或者 ens5、bond0，按你的内网网卡名
+export NCCL_DEBUG=INFO           # 头一次跑开 INFO 日志找原因
+uv run viberl train-ray examples/gsm8k_ray/config.yaml --address=auto</code></pre>
+
+<h3>HuggingFace 下载在某些 worker 上 401 / 超时</h3>
+<p>每台 worker 都要登录：</p>
+<pre><code>for host in $(cat ~/hosts.txt); do
+  ssh $host 'huggingface-cli login --token $HF_TOKEN'
+done</code></pre>
+<p>更好的做法是把 <code>~/.cache/huggingface</code> 挂成共享 NFS，head 下载一次所有 worker 共用。</p>
+
+<h3>"Resource not available" 的报错</h3>
+<p>你 config 里 <code>num_gpus</code> 总和超过了集群里 GPU 总数。<code>uv run ray status</code> 看一下集群剩余资源，把 worker 数量或每个 worker 的 <code>num_gpus</code> 调低。</p>
+
+<h3>关闭集群</h3>
+<pre><code># 每台节点
+uv run ray stop</code></pre>
+
+<hr>
+
+<p style="color:var(--muted); font-size:0.9em; text-align:center;">
+  跑完后，<code>runs/&lt;run_name&gt;/ckpts/step-N/</code> 是 head 节点上的 HF 模型目录。如果 <code>runs/</code> 不在共享盘，记得 <code>scp</code> 一份到要做评测的机器。
+</p>
+
+</div>
+</body>
+</html>

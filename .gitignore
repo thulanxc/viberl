@@ -1,0 +1,44 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+dist/
+*.egg-info/
+.eggs/
+.installed.cfg
+*.egg
+MANIFEST
+
+# Virtual envs (uv-managed)
+.venv/
+venv/
+env/
+ENV/
+
+# Editors
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+
+# Test / type-check
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.tox/
+
+# viberl runtime artifacts
+runs/
+checkpoints/
+wandb/
+.viberl_cache/
+*.jsonl.tmp
+
+# Research workspace (cloned competitor repos and their notes are kept separately)
+research/repos/

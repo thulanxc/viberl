@@ -1,0 +1,63 @@
+# Minimal mock config — runs on any machine in seconds.
+# Purpose: exercise the full viberl pipeline (rollout → buffer → advantages →
+# loss → weight swap → logging) without any GPU or real model. If this config
+# runs successfully, your viberl install is correctly wired.
+#
+# Run:
+#   viberl train examples/minimal_mock/config.yaml
+#
+# Or from Python:
+#   python examples/minimal_mock/run.py
+#
+# Expected output: 5 training steps, each logging a policy_loss of 0.0 (mock
+# backend returns a zero loss by construction), some buffer metrics, and a
+# rising global step in runs/minimal_mock/metrics.jsonl.
+
+model:
+  name: "mock"
+  dtype: "float32"   # harmless; mock backend ignores this
+
+training:
+  backend: "mock"
+  num_gpus: 1
+  num_steps: 5
+  micro_batch_size: 2
+  gradient_accumulation_steps: 1
+  learning_rate: 1.0e-6
+  seed: 42
+
+inference:
+  engine: "mock"
+  weight_sync: "mock"
+  tensor_parallel_size: 1
+  gpu_memory_utilization: 0.0   # unused by mock
+  max_model_len: 256
+
+rollout:
+  num_rollouts_per_step: 4
+  group_size: 2
+  max_response_tokens: 16
+  temperature: 0.7
+  top_p: 0.95
+  max_turns: 1
+  max_staleness_steps: 100  # very lax, so mock's random versions never get rejected
+
+loss:
+  flavor: "grpo"
+  is_correction: "tis"
+  clip_ratio: 0.2
+  tis_max_ratio: 2.0
+  kl_coef: 0.0
+  advantage_normalize: true
+
+env:
+  name: "mock"
+  split: "train"
+  seed: 42
+
+observability:
+  run_name: "minimal_mock"
+  output_dir: "runs"
+  wandb_enabled: false
+  log_every_n_steps: 1
+  save_every_n_steps: 100

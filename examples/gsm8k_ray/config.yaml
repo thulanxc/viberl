@@ -1,0 +1,93 @@
+# GSM8K math training, Ray-distributed (Phase A).
+#
+# Same shape as examples/bfcl_ray/config.yaml, just with env.name="gsm8k"
+# and a single-turn-tuned rollout config (max_response_tokens=512,
+# max_turns=1). When you'd want this over examples/gsm8k/config.yaml:
+#
+#   - You have multiple machines and want to fan rollouts across them.
+#   - You want to scale rollout concurrency past what one box of CPU
+#     cores can drive (rare for GSM8K — math rollouts are short — but
+#     useful when you're running a *lot* of evaluations in parallel).
+#
+# Three deployment patterns, same as bfcl_ray:
+#
+# 1) Local CPU smoke test (validates the wiring; no GPU required):
+#       uv run viberl train-ray examples/gsm8k_ray/config.yaml
+#    Uses mock backend + mock server. ~10s on a laptop.
+#
+# 2) Single-machine real training (one box, GPUs):
+#    Edit `model.name`, `inference.engine`, `training.backend`, and
+#    `weight_sync` to the real values; set the resource specs for
+#    inference/training actors to {num_gpus: 1.0} (or more).
+#
+# 3) Multi-node real training:
+#       ray start --head                               # head node
+#       ray start --address=<head-ip>:6379             # other nodes
+#       uv run viberl train-ray examples/gsm8k_ray/config.yaml --address=auto
+#
+# Ships with the mock backends so the smoke test works on any laptop.
+
+model:
+  name: "mock"               # → "Qwen/Qwen2.5-0.5B-Instruct" for real training
+  trust_remote_code: false
+  dtype: "bfloat16"
+
+training:
+  backend: "mock"            # → "fsdp2"
+  num_gpus: 1
+  learning_rate: 5.0e-7
+  weight_decay: 0.0
+  grad_clip: 1.0
+  micro_batch_size: 4
+  gradient_accumulation_steps: 2
+  num_steps: 5               # smoke test; raise to 200+ for real runs
+  warmup_steps: 0
+  seed: 42
+
+inference:
+  engine: "mock"             # → "vllm"
+  weight_sync: "mock"        # → "colocated_state_dict" once engine="vllm" + backend="fsdp2"
+  tensor_parallel_size: 1
+  gpu_memory_utilization: 0.80
+  max_model_len: 4096
+  enable_prefix_caching: true
+
+rollout:
+  num_rollouts_per_step: 8   # raise to 64+ for real runs
+  group_size: 4
+  max_response_tokens: 512
+  temperature: 0.7
+  top_p: 0.95
+  max_turns: 1               # GSM8K is single-turn
+  max_staleness_steps: 4
+
+loss:
+  flavor: "grpo"
+  is_correction: "tis"
+  clip_ratio: 0.2
+  tis_max_ratio: 2.0
+  kl_coef: 0.0               # turn on (e.g. 0.01) for real training
+  kl_type: "k3"
+  advantage_normalize: true
+
+env:
+  name: "gsm8k"
+  split: "train"
+  seed: 42
+
+ray:
+  enabled: true
+  address: null              # null = local; "auto" = attach to ray-start cluster
+  num_inference_workers: 1
+  num_training_workers: 1    # Phase A: must be 1
+  num_rollout_workers: 4
+  inference_resources_per_worker: { num_cpus: 1.0 }
+  training_resources_per_worker:  { num_cpus: 1.0 }
+  rollout_resources_per_worker:   { num_cpus: 1.0 }
+
+observability:
+  run_name: "gsm8k_ray_mock"
+  output_dir: "runs"
+  wandb_enabled: false
+  log_every_n_steps: 1
+  save_every_n_steps: 100

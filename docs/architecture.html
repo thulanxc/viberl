@@ -1,0 +1,571 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>viberl 架构详解</title>
+<style>
+  :root {
+    --fg: #1a1a1a; --muted: #555; --bg: #fdfdfd;
+    --accent: #0a6; --warn: #b85; --danger: #c44;
+    --border: #e0e0e0; --code-bg: #f5f5f5;
+  }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB",
+                 "Microsoft YaHei", "Segoe UI", "Helvetica Neue", sans-serif;
+    color: var(--fg); background: var(--bg);
+    max-width: 880px; margin: 40px auto; padding: 0 24px; line-height: 1.75;
+  }
+  h1 { font-size: 2.1em; margin-top: 0; border-bottom: 3px solid var(--accent); padding-bottom: 0.3em; }
+  h2 { margin-top: 2em; border-bottom: 1px solid var(--border); padding-bottom: 0.2em; }
+  h3 { margin-top: 1.8em; color: var(--accent); }
+  h4 { margin-top: 1.2em; color: var(--muted); }
+  code {
+    font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 0.9em;
+    background: var(--code-bg); padding: 2px 5px; border-radius: 3px;
+  }
+  pre {
+    background: var(--code-bg); border: 1px solid var(--border);
+    border-radius: 5px; padding: 14px 16px; overflow-x: auto;
+    font-size: 0.88em; line-height: 1.5;
+  }
+  pre code { background: none; padding: 0; }
+  blockquote {
+    border-left: 4px solid var(--accent); margin: 1em 0; padding: 0.4em 1em;
+    background: #f8f8f8; color: var(--muted);
+  }
+  .warn {
+    border-left: 4px solid var(--warn); background: #fffbf0;
+    padding: 0.6em 1em; margin: 1em 0;
+  }
+  .danger {
+    border-left: 4px solid var(--danger); background: #fff5f5;
+    padding: 0.6em 1em; margin: 1em 0;
+  }
+  table {
+    border-collapse: collapse; width: 100%; margin: 1em 0;
+  }
+  th, td { border: 1px solid var(--border); padding: 8px 12px; text-align: left; vertical-align: top; }
+  th { background: #f0f0f0; }
+  .toc { background: #f8f8f8; border: 1px solid var(--border); border-radius: 5px;
+         padding: 16px 20px; margin: 1.5em 0; }
+  .toc ol { margin: 0; padding-left: 24px; }
+  .toc li { margin: 3px 0; }
+  .mono-diagram {
+    background: var(--code-bg); border: 1px solid var(--border); border-radius: 5px;
+    padding: 14px; font-family: "SF Mono", Menlo, monospace; font-size: 0.82em;
+    line-height: 1.45; white-space: pre; overflow-x: auto;
+  }
+  .meta { color: var(--muted); font-size: 0.9em; }
+  .status-ok::before    { content: "✓ "; color: var(--accent); font-weight: bold; }
+  .status-wip::before   { content: "◐ "; color: var(--warn); font-weight: bold; }
+  .status-todo::before  { content: "○ "; color: var(--muted); font-weight: bold; }
+  a { color: #0066cc; text-decoration: none; }
+  a:hover { text-decoration: underline; }
+</style>
+</head>
+<body>
+
+<h1>viberl 架构详解</h1>
+<p class="meta">面向自己看的开发文档。基本假设是读者懂 RL 和分布式训练的基础概念,但对 viberl 这个具体仓库还没建立起 mental model。每个不显然的设计选择都说清楚为什么、有哪些被否决的替代方案、当前是 phase 几。代码标识符、文件路径、技术术语保留英文。</p>
+
+<div class="toc">
+<strong>目录</strong>
+<ol>
+  <li><a href="#what">viberl 是什么 — 一段话</a></li>
+  <li><a href="#vocab">术语先过一遍</a></li>
+  <li><a href="#loop">训练循环长这样</a></li>
+  <li><a href="#parts">系统的各个部分</a>
+    <ol>
+      <li><a href="#env">Environment</a></li>
+      <li><a href="#agent">Agent function</a></li>
+      <li><a href="#interceptor">InterceptingLLM</a></li>
+      <li><a href="#infserver">Inference server</a></li>
+      <li><a href="#buffer">TrajectoryBuffer</a></li>
+      <li><a href="#loss">Unified loss</a></li>
+      <li><a href="#backend">Training backend</a></li>
+      <li><a href="#weightsync">Weight sync</a></li>
+      <li><a href="#scheduler">Rollout scheduler(async 模式)</a></li>
+      <li><a href="#observability">Observability</a></li>
+    </ol>
+  </li>
+  <li><a href="#threads">两个 event loop 的并发模型</a></li>
+  <li><a href="#offpolicy">Off-policy 正确性</a></li>
+  <li><a href="#config">配置:一棵 Pydantic 树,没有魔法</a></li>
+  <li><a href="#ray">Ray 多机模式(<code>viberl.distributed</code>)</a></li>
+  <li><a href="#what-works">现在能跑什么</a></li>
+  <li><a href="#not-yet">还跑不了什么</a></li>
+  <li><a href="#run">在新机器上跑起来</a></li>
+  <li><a href="#faq">容易搞错的几个点</a></li>
+</ol>
+</div>
+
+<hr>
+
+<h2 id="what">1. viberl 是什么 — 一段话</h2>
+
+<p><strong>viberl 是一个用强化学习训练 LLM agent 的框架。</strong>模型产生一段回答(可能包含多轮工具调用),environment 给出 reward,policy gradient 类型的 loss 把模型推向更高 reward 的方向。viberl 的定位不是"功能最多",也不是"最快",而是 <strong>vibe-coding friendly</strong> — 另一个 AI agent(或人)读这份代码时,应该能立刻看懂它在干什么、改的时候要碰哪里。具体落地是:大约 3000 行 Python,166 个测试在 CPU 上跑完只要 15 秒,一棵 config 树打错字会立刻报 Pydantic 错误,每个生成出的 token 都带完整的 provenance 所以 off-policy 训练才能算对。</p>
+
+<h2 id="vocab">2. 术语先过一遍</h2>
+
+<p>已经熟悉的可以直接跳到 <a href="#loop">第 3 节</a>。</p>
+
+<table>
+<tr><th>术语</th><th>viberl 里的含义</th></tr>
+<tr><td><strong>Rollout</strong></td><td>当前策略跑完一次任务实例的过程,产物是 prompt + response(可能含中间的工具调用)+ reward。</td></tr>
+<tr><td><strong>Trajectory</strong></td><td>一次 rollout 的数据结构:一组有序的 <code>Step</code>,加上 env / agent 名字。单轮任务一个 trajectory 一个 step;多轮工具调用每轮一个 step。</td></tr>
+<tr><td><strong>Step</strong></td><td>一次模型生成 + 对应的 environment 反馈。携带 prompt token ids、response token ids、每个 token 的 logprob、产生这些 token 的 model version、reward,以及可选的 provenance(tool calls、MoE routing decisions、sampling mask)。</td></tr>
+<tr><td><strong>Episode</strong></td><td>一次任务实例。当前包含一个 Trajectory(单 agent)。Phase 2 会扩展到多 agent DAG。</td></tr>
+<tr><td><strong>On-policy</strong> / <strong>off-policy</strong></td><td>"On-policy" = batch 里的 token 是 <em>当前要更新的 policy 版本</em> 产生的。"Off-policy" = 由旧版本产生。纯 on-policy 数学上是对的;off-policy 必须配 IS 修正,不然 gradient 会指向错的方向。</td></tr>
+<tr><td><strong>Importance Sampling(IS)</strong></td><td>让 off-policy 数据可用的数学技巧。比值 <code>π_new(token) / π_old(token)</code> 给每个 token 加权,使期望梯度等于 on-policy 梯度。不修正的话,旧数据会把模型推到错误方向。</td></tr>
+<tr><td><strong>Staleness</strong></td><td>一条样本距离当前 policy 差几个版本。Staleness 0 = 当前 policy 产生的;5 = 5 个权重更新前。Viberl 在 buffer.push 时把超过 <code>max_staleness_steps</code> 的样本拒收。</td></tr>
+<tr><td><strong>GRPO</strong></td><td>"Group Relative Policy Optimization" — DeepSeek 提出的 advantage estimator。不需要 value head,而是用 <em>同一个 prompt 多次 rollout 的 reward 组内均值/标准差</em> 当 baseline。便宜、效果好、实现简单。</td></tr>
+<tr><td><strong>PPO / DAPO / RLOO / REINFORCE++</strong></td><td>policy gradient 家族里的其它成员。区别在 advantage 怎么算和 ratio 怎么 clip。viberl 把它们全部用一个 <code>unified_pg_loss</code> 分发实现。</td></tr>
+<tr><td><strong>TIS / TOPR / CISPO / OPSM</strong></td><td>Off-policy 修正项 — 不同方式驯服 IS ratio 让 stale 样本不爆梯度。每个都是 <code>losses.py</code> 里的一个短纯函数。</td></tr>
+<tr><td><strong>FSDP2</strong></td><td>"Fully Sharded Data Parallel v2" — PyTorch 多卡训练原语。把参数 shard 到多张卡上,前向时 all-gather。viberl 把每个 transformer layer 用 <code>fully_shard</code> 包起来。</td></tr>
+<tr><td><strong>vLLM / SGLang</strong></td><td>高吞吐 LLM 推理引擎。viberl 用它们做 rollout,训练侧把刚训完的权重 sync 过去。换引擎是改一行 config 的事。</td></tr>
+<tr><td><strong>Weight sync</strong></td><td>每次 optimizer step 之后把训练侧的新权重搬到推理侧的过程。viberl 支持几种 transport:同进程 state_dict(默认)、LoRA-only、CUDA IPC(同节点跨进程)、bucketed NCCL(跨节点)、Ray object store(跨节点 via Ray)。</td></tr>
+</table>
+
+<h2 id="loop">3. 训练循环长这样</h2>
+
+<p>本质是个简单的 for loop。复杂度全在每一根箭头上的"做对"和"做快"。</p>
+
+<div class="mono-diagram">  ┌────────────────── for step in range(N): ────────────────────┐
+  │                                                             │
+  │   1. Environment.reset()                                    │
+  │          │                                                  │
+  │          ▼ PromptState                                      │
+  │   2. agent_fn(state, llm)  ────► llm.chat(...)              │
+  │          │                          │                       │
+  │          │                          ▼                       │
+  │          │                   InterceptingLLM                │
+  │          │                          │                       │
+  │          │                          ▼                       │
+  │          │                   InferenceServer.generate       │
+  │          │                          │ (response + logprobs) │
+  │          │                          ▼                       │
+  │          │                        Step(...)                 │
+  │          ▼                                                  │
+  │   3. env.step(action)  ──► reward                           │
+  │          │                                                  │
+  │          ▼                                                  │
+  │   4. Trajectory(steps=[...], reward) ──► buffer.push        │
+  │                                                             │
+  │   5. batch = buffer.sample(n)                               │
+  │          │                                                  │
+  │          ▼                                                  │
+  │   6. advantages = compute_grpo_advantage(...)               │
+  │          │                                                  │
+  │          ▼                                                  │
+  │   7. loss = unified_pg_loss(                                │
+  │        policy_logprobs, old_logprobs, advantages, ...)      │
+  │          │                                                  │
+  │          ▼                                                  │
+  │   8. loss.backward(); optimizer.step()                      │
+  │                                                             │
+  │   9. weights = backend.get_current_weights()                │
+  │          │                                                  │
+  │          ▼                                                  │
+  │   10. inference_server.swap_weights(weights)                │
+  │   11. buffer.set_current_version(backend.current_version)   │
+  │                                                             │
+  │   12. logger.log(step, all_metrics)                         │
+  └─────────────────────────────────────────────────────────────┘</div>
+
+<p>1–4 是 <strong>rollout</strong>,5–8 是 <strong>training</strong>,9–11 是 <strong>weight sync</strong>,12 是 <strong>observability</strong>。下面每个小节就是这张图里的一个方框。</p>
+
+<h2 id="parts">4. 系统的各个部分</h2>
+
+<h3 id="env">4.1 Environment — <code>viberl/env/base.py</code></h3>
+<p><strong>Environment 就是任务。</strong>通过 <code>reset()</code> 给 agent 一个初始 prompt,通过 <code>step()</code> 接收一段字符串回答,返回 <code>(new_state, reward, done)</code>。三种 base class 涵盖所有形态:</p>
+<ul>
+  <li><code>SingleTurnEnv</code> — "问一次,打一次分"(GSM8K 数学、分类、用 unit test 评判的代码)。子类只需实现 <code>reset()</code> 和 <code>score()</code>,<code>step()</code> 由基类提供。</li>
+  <li><code>MultiTurnEnv</code> — 对话 / 棋盘 / 沙箱。子类必须自己实现 <code>reset()</code> 和 <code>step()</code>。</li>
+  <li><code>ToolEnv</code> — 多轮 + 一个 <code>tools</code> 列表 + 一个 <code>execute_tool()</code> 方法。Rollout loop 会把一个同步的 <code>execute_tool</code> callable 挂到 <code>state.metadata</code> 上,这样 agent function 一行就能调工具。</li>
+</ul>
+<p>内置的 env:<code>GSM8KEnv</code>(单轮数学,真实数据集 + fixture fallback)和 <code>BFCLEnv</code>(多轮 calculator + search)。两个都把单 episode 状态放在 <code>PromptState.metadata</code> 里,所以多个并发 episode 共享同一个 env 实例不会互相污染。</p>
+
+<p><strong>为什么是三个 class 不是一个?</strong>Rollout loop 对每种形态的派发逻辑不一样:single-turn 走 <code>score</code>,multi-turn 一轮一轮走 <code>step</code>,tool-using 还要派发工具。塞进一个 class 要么让所有 env 都 stub 用不到的方法,要么把形态泄漏到运行时 flag。</p>
+
+<h3 id="agent">4.2 Agent function — 用户写的代码</h3>
+<p>用户就写一个普通 Python 函数:</p>
+<pre><code>@agent(model="Qwen/Qwen2.5-0.5B-Instruct")
+def gsm8k_solver(state, llm):
+    reply = llm.chat(state.observation, max_tokens=512)
+    return reply.content
+</code></pre>
+<p>就这样。<code>state</code> 是 env 给的 <code>PromptState</code>,<code>llm</code> 是一个 <code>InterceptingLLM</code>(下一节),函数返回最终字符串。<strong>函数默认是同步的。</strong>你可以写 <code>async def</code>,viberl 会 await;但大部分用户不需要。</p>
+
+<p><strong>为什么不强制 async?</strong>因为大部分 RL-for-LLM 代码就是"生成、解析、可能调个工具、循环"。让用户写 <code>await llm.chat</code> 没好处。infra 这边付出"sync 用户 / async 推理"的桥接代价,见 <a href="#threads">第 5 节</a>。</p>
+
+<h3 id="interceptor">4.3 InterceptingLLM — <code>viberl/agent/interceptor.py</code></h3>
+<p>这就是传给用户 agent function 的 <code>llm</code> 对象。每次 <code>llm.chat(prompt, ...)</code> 内部:</p>
+<ol>
+  <li>tokenize prompt(优先 HF tokenizer,mock 路径用一个字符 codepoint 的玩具 tokenizer)。</li>
+  <li>调 <code>inference_server.generate_with_metadata(...)</code> — 阻塞调用线程直到 async 调用返回。</li>
+  <li>detokenize response。</li>
+  <li>从 response 里 regex 解析 tool call JSON。</li>
+  <li><strong>append 一个 <code>Step</code></strong> 到内部列表,带上 <code>result.model_version</code>(在 generation entry 时刻捕获,不是返回时读 — 这点细节见 <a href="#offpolicy">§6</a>)。</li>
+  <li>返回 <code>ChatResponse(content, tool_calls, finish_reason)</code>。</li>
+</ol>
+<p>env 评分完之后,Trainer 调 <code>interceptor.finish(reward, env_name)</code>,把 reward 盖在最后一个 Step 上,把所有 Step 打包成一个 <code>Trajectory</code>。</p>
+
+<h3 id="infserver">4.4 Inference server — <code>viberl/inference/</code></h3>
+<p>一个 <code>Protocol</code>(<code>InferenceServer</code>),全是 async 方法:</p>
+<ul>
+  <li><code>generate_with_metadata(prompts, sampling) → list[GenerationResult]</code> — 生成路径。每个 <code>GenerationResult</code> 带 token ids、per-token logprobs、产生这些 token 的 model version(entry 时刻捕获,防止并发 weight swap 把 token 标错版本)、request id。</li>
+  <li><code>swap_weights(bundle) → None</code> — 替换在线权重。根据 <code>bundle.mode</code> 派发到对应的 <code>WeightSync</code> 策略。</li>
+  <li><code>shutdown()</code>、<code>load_lora_adapter()</code>、<code>abort_request()</code>、<code>resume_from_prefix()</code>。</li>
+</ul>
+<p>三种实现:</p>
+<ul>
+  <li><span class="status-ok"></span><code>MockInferenceServer</code> — CPU、确定性、返回随机但形状合规的 token。测试和 <code>minimal_mock</code> 用。</li>
+  <li><span class="status-ok"></span><code>VLLMServer</code> — 包 vLLM。真 GPU 路径。有一把 <code>asyncio.Lock</code> 让 <code>generate_with_metadata</code> 和 <code>swap_weights</code> 互斥(vLLM engine 不是 thread-safe)。</li>
+  <li><span class="status-wip"></span><code>SGLangServer</code> — 包 SGLang。生成路径能跑;LoRA 和 weight-swap 是 stub,会 raise 给清晰的提示(Phase 2 收尾)。</li>
+</ul>
+<p>换引擎就是 config 里 <code>inference.engine: "vllm"</code> 改成 <code>"sglang"</code>。代码不动。</p>
+
+<h3 id="buffer">4.5 TrajectoryBuffer — <code>viberl/core/buffer.py</code></h3>
+<p>一个内存 pool 装完整 Trajectory,加一个独立 slot 装 <em>partial</em> rollout(生成中途被打断、之后要恢复的)。三个核心操作:</p>
+<ul>
+  <li><code>push(trajectory)</code> — 校验、注册每个 step 的 <code>model_version</code>、如果有任何 step 比当前版本太老就拒绝。返回 <code>True</code>/<code>False</code>。</li>
+  <li><code>sample(n)</code> — 随机选 <code>n</code> 个 step,过滤掉 staleness 超过 <code>max_staleness_steps</code> 的。返回一个 <code>StepBatch</code>。</li>
+  <li><code>metrics()</code> — 汇总数字:size、staleness mean/p95/max、reject rate、reward stats。</li>
+</ul>
+<p>Partial rollout 支持:<code>push_partial(state)</code>、<code>pop_partial()</code>、<code>has_partials()</code>。Async 模式下,scheduler 在 launch 新 episode 之前先 drain partials,防止它们堆积。</p>
+
+<p><strong>两个名字都带 "staleness" 的旋钮,但管的是不同的事。</strong>这是最容易被搞混的点:</p>
+<ul>
+  <li><code>max_staleness_steps</code>(正确性界):<em>接受策略</em>。一个 step 老于这个阈值就被 <code>push</code> / <code>sample</code> 拒收。想要 off-policy 容忍度更高就抬这个;IS 修正撑不住就降这个。</li>
+  <li><code>staleness_alpha</code>(scheduler 容量):只在 async 模式下用。控制 <code>in_flight + buffer_size &lt; max_concurrent_rollouts &times; (alpha+1)</code>,防止 rollout 比训练消费快太多。ROLL Flash 的 ablation 显示 <code>alpha=2</code> 最优。</li>
+</ul>
+
+<h3 id="loss">4.6 Unified loss — <code>viberl/training/losses.py</code></h3>
+<p>一个函数 <code>unified_pg_loss</code>,在两个轴上派发:</p>
+<ul>
+  <li><strong>Flavor</strong>:<code>grpo</code>、<code>ppo</code>、<code>dapo</code>、<code>rloo</code>、<code>reinforce_plusplus</code>。Flavor 控制 clip 形状(对称/不对称、必需/可选)和 token-level vs sequence-level 归一化。</li>
+  <li><strong>IS correction</strong>:<code>none</code>、<code>tis</code>、<code>topr</code>、<code>cispo</code>、<code>opsm</code>。在 flavor 分支之前作用在 ratio 上。<code>opsm</code> 不一样 — 它是 <em>样本级</em> mask(把 stale-negative 样本权重置 0),不是 ratio 变换。</li>
+</ul>
+<p>另加可选的对 reference model 的 KL(Schulman K3 estimator)。还有 metrics:<code>policy_loss</code>、<code>mean_ratio</code>、<code>mean_advantage</code>、<code>clip_frac</code>、<code>response_tokens</code>、<code>kl_loss</code>、<code>dropped_sample_frac</code>。</p>
+
+<p>有一个咬过我的关键细节:<code>old_logprobs</code>(生成时刻盖在 Step 上的)和 <code>policy_logprobs</code>(训练时刻在新权重下重新计算的)必须 <em>对齐</em>,因为训练 forward 做的是 next-token prediction(<code>logits[:, :-1]</code>、<code>labels[:, 1:]</code>)。不对齐的话,每个 IS ratio 都会错位一个 token —— gradient 默默错向。<code>fsdp2._pad_batch</code> 和它的调用者在文档和代码里都明确 enforce 这个 shift。</p>
+
+<h3 id="backend">4.7 Training backend — <code>viberl/training/</code></h3>
+<p>一个 <code>Protocol</code>(<code>TrainingBackend</code>):<code>forward_backward(batch) → LossOutput</code>、<code>step_optimizer()</code>、<code>get_current_weights() → WeightBundle</code>、<code>current_version</code>、<code>shutdown()</code>。两种实现:</p>
+<ul>
+  <li><span class="status-ok"></span><code>MockTrainingBackend</code> — 没模型,返回零 loss。CPU 冒烟测试和部分 unit test 用。</li>
+  <li><span class="status-ok"></span><code>FSDP2Backend</code> — 真 PyTorch + HF transformers。加载模型、按需套 LoRA、多卡时 wrap FSDP2、跑 forward/backward/optimizer。支持 mixed precision(bf16/fp16)、gradient accumulation、gradient clipping。</li>
+</ul>
+<p>FSDP2 backend 的 <code>forward_backward</code> 把采样到的 batch 切成 microbatch,每个 microbatch 跑一次 forward+backward,loss 缩放成 <code>1/num_microbatches</code> — 累计完之后梯度等于 mean-over-batch 的梯度。</p>
+
+<h3 id="weightsync">4.8 Weight sync — <code>viberl/inference/weight_sync.py</code></h3>
+<p>每次 optimizer step 之后,训练侧产出一个 <code>WeightBundle</code>,推理侧把它装回在线模型。<em>怎么</em>搬运取决于部署形态:</p>
+<table>
+<tr><th>Mode</th><th>做什么</th><th>什么时候用</th></tr>
+<tr><td><code>mock</code></td><td>什么都不干,只记一下 version。</td><td>测试 / CPU 冒烟。</td></tr>
+<tr><td><code>colocated_state_dict</code></td><td>同进程交接:训练侧 <code>state_dict()</code>(FSDP2 时 all-gather)→ vLLM 的 <code>load_weights()</code>。</td><td><strong>单节点默认。</strong>能跑。Ray 模式下也能跨进程用,因为 Ray 会自动通过 plasma 序列化 bundle。</td></tr>
+<tr><td><code>lora_adapter_only</code></td><td>只搬 LoRA adapter 张量(MB 级,不是 GB 级)。</td><td>LoRA 训练。当前单卡能跑;多卡 FSDP 是 Phase 2。</td></tr>
+<tr><td><code>cuda_ipc</code></td><td>同节点跨进程 GPU-to-GPU,via CUDA IPC handles。</td><td><strong>还没接通</strong> — stub 会 raise。</td></tr>
+<tr><td><code>bucketed_nccl</code></td><td>跨节点 NCCL 按 ~1 GB 分桶广播。</td><td><strong>还没接通</strong> — stub 会 raise。</td></tr>
+</table>
+<p>实现是一个 data-driven dispatcher(<code>_WeightSyncDispatch</code>)+ 一张 5 行的 <code>_DISPATCH</code> 表。加一个新 transport = 表里加一行 + 在每个 server 上加一个 hook 方法(如果需要)。</p>
+
+<h3 id="scheduler">4.9 Rollout scheduler(async 模式)— <code>viberl/rollout/scheduler.py</code></h3>
+<p>同步模式(默认),Trainer 走的是"收 N 个 rollout → 训练 → swap weights → 重复"。Async 模式(<code>rollout.async_enabled: true</code>)下,<code>RolloutScheduler</code> 把 rollout 持续 push 到 buffer,训练侧并行消费。两个 bound 保系统稳定:</p>
+<ol>
+  <li><strong>In-flight 上限</strong>:<code>max_concurrent_rollouts</code>。</li>
+  <li><strong>容量上限</strong>:<code>in_flight + buffer_size &lt; max_concurrent &times; (staleness_alpha + 1)</code> — rollout 不能比训练超前太多。</li>
+</ol>
+<p>用 <code>asyncio.Condition</code> 实现的 <code>_CapacityLimiter</code> 同时管这两条。<code>stop()</code> 会 wake 所有 waiter,scheduler halt 时不会死锁。</p>
+
+<h3 id="observability">4.10 Observability — <code>viberl/observability/</code></h3>
+<p><code>JsonlLogger</code> 每 step 写一行 JSON 到 <code>runs/&lt;run_name&gt;/metrics.jsonl</code>。关键属性:</p>
+<ul>
+  <li><strong>JSONL 是默认输出。</strong>grep / jq 友好,语言无关。崩溃的 run 也会留下崩溃前的所有 event。</li>
+  <li><strong>Console 输出</strong>可选,默认开:每 step 一行简短进度到 stdout。</li>
+  <li><strong>Weights &amp; Biases</strong>是可选转发器。Config 里 <code>observability.wandb_enabled: true</code> + <code>wandb_project: "your-project"</code>,然后 <code>uv sync --extra wandb</code> + <code>wandb login</code>。logger 每次 <code>log()</code> 也转给 wandb。JSONL 还在并行写。</li>
+</ul>
+
+<p>当前每 step 记录的 metrics:</p>
+<ul>
+  <li><strong>Loss</strong>:<code>policy_loss</code>、<code>mean_ratio</code>、<code>mean_advantage</code>、<code>clip_frac</code>、<code>response_tokens</code>、<code>dropped_sample_frac</code>,可选 <code>kl_loss</code> / <code>mean_kl</code>。</li>
+  <li><strong>Buffer</strong>:<code>buffer/size</code>、<code>buffer/trajectories</code>、<code>buffer/mean_staleness</code>、<code>buffer/p95_staleness</code>、<code>buffer/max_staleness</code>、<code>buffer/reject_rate</code>、<code>buffer/mean_reward</code>、<code>buffer/max_reward</code>、<code>buffer/partials</code>。</li>
+  <li><strong>Training loop</strong>:<code>train/effective_lr</code>、<code>train/rollouts_accepted</code>、<code>train/rollouts_attempted</code>。</li>
+  <li><strong>Scheduler(async 模式)</strong>:<code>scheduler/completed</code>、<code>scheduler/failed</code>、<code>scheduler/resumes</code>、<code>scheduler/in_flight</code>。</li>
+  <li><strong>Ray(多机模式)</strong>:<code>ray/num_inference_actors</code>、<code>ray/num_rollout_actors</code>、<code>train/rollouts_failed</code>。</li>
+</ul>
+
+<p>另一个模块 <code>observability/metrics.py</code> 是一组纯函数,可以在自定义 trainer 里直接调:<code>is_ratio_stats</code>、<code>staleness_percentile</code>、<code>effective_batch_size</code>(Kish's)、<code>compute_train_infer_kl</code>。最后一个是 viberl 特别的指标 — 把 <em>训练时刻重新计算的</em> logprob 和 <em>生成时刻盖戳的</em> logprob 比一比,检测 MoE routing drift、sampling mask 偏差、量化误差。调研过的同类框架都没把这个做成 first-class metric。</p>
+
+<h2 id="threads">5. 两个 event loop 的并发模型</h2>
+
+<p>这是代码看起来最不像普通 Python 项目的地方。如果只是写个新 env 或新 loss,可以跳过。如果在 debug 关 shutdown 卡住或者 "RuntimeError: no running event loop",仔细读。</p>
+
+<p>viberl 跑 <strong>两个</strong> asyncio event loop + <strong>worker thread</strong>:</p>
+
+<div class="mono-diagram">   ┌────────────── 主线程 ──────────────┐    ┌──── inference 后台线程 ────┐
+   │                                    │    │                            │
+   │   主 event loop                    │    │   后台 event loop          │
+   │   (asyncio.run(trainer._fit_async))│    │   (loop.run_forever)       │
+   │                                    │    │                            │
+   │   持有:                             │    │   持有:                     │
+   │   - rollout 调度                   │    │   - InferenceServer 的 coro │
+   │   - buffer push/sample             │    │     (vLLM/SGLang/Mock)     │
+   │   - 训练步循环                      │    │                            │
+   │   - logger                         │    │                            │
+   │                                    │    │                            │
+   │   asyncio.to_thread(agent_fn, ...) │    │                            │
+   │              │                     │    │                            │
+   │              ▼                     │    │                            │
+   │   ┌── worker 线程 ──┐              │    │                            │
+   │   │ 用户的 agent_fn │  llm.chat ──→│────│──► run_coroutine_threadsafe│
+   │   │ 同步执行         │              │    │    返回 future             │
+   │   │ (在 future       │              │    │                            │
+   │   │  .result() 阻塞)│←─────────────│────│── future.set_result()       │
+   │   └─────────────────┘              │    │                            │
+   │                                    │    │                            │
+   └────────────────────────────────────┘    └────────────────────────────┘</div>
+
+<p><strong>为什么是两个 loop?</strong>因为用户 agent function 是同步的,必须跑在 worker thread 上(这样 <code>llm.chat</code> 才能阻塞等 token)。<code>llm.chat</code> 内部要 dispatch 到某个跑着的 event loop。如果 dispatch 回主 loop —— 主 loop 正阻塞在 <code>to_thread</code> 等这个 worker —— 经典死锁。所以另起一个永远 running 的 loop 在自己的线程里,绕开。</p>
+
+<p>代价:几条 thread-safety 规则。<code>current_version</code> 在主 loop 读、两个 loop 都可能写 —— 所以版本是 <em>在 generate entry 时捕获</em>,然后 <em>放在 GenerationResult.model_version</em> 里返回,消除"读到一半被改"的 race。vLLM engine 本身不是 thread-safe,所以 <code>generate</code> 和 <code>swap_weights</code> 共享一把 <code>asyncio.Lock</code>。</p>
+
+<h2 id="offpolicy">6. Off-policy 正确性</h2>
+
+<p>这是大部分 RL 框架默默错好几个月才被发现的地方。viberl 在这里比较较真。</p>
+
+<h4>问题</h4>
+<p>你在 V5 版本下生成了一批 rollout,训练完之后变成 V6。还有些 rollout 在 buffer 里。如果当成 V6 训,gradient 方向是错的(V5 的 logprob 不等于 V6 会产生的 logprob)。差一个版本通常没事;差十个版本可以把训练彻底搞坏。</p>
+
+<h4>三道防线</h4>
+<ol>
+  <li><strong>每个 token 都有 provenance。</strong>每个 <code>Step</code> 带 <code>model_version</code> 和 per-token <code>logprobs</code>(生成时刻记录)。Inference server 在 <code>generate_with_metadata</code> <em>入口</em> 而不是返回时刻捕获 version,这样 swap weights 和 generate 并发时不会标错。</li>
+  <li><strong>Buffer 端的 staleness bound。</strong><code>buffer.push()</code> 拒绝 step 比 <code>max_staleness_steps</code> 还老的 trajectory。<code>sample()</code> 读时再过滤一次,防止读和 push 之间 <code>current_version</code> 又往前跳了。</li>
+  <li><strong>Loss 里的 IS 修正。</strong>每个 flavor 都用 <code>ratio = exp(policy_logprobs - old_logprobs)</code>。可选的修正(TIS / TOPR / CISPO)对 ratio 做 clip;OPSM 在样本级把 stale-negative 样本权重置 0。</li>
+</ol>
+
+<h4>那个咬过的坑</h4>
+<p>训练做的是 next-token prediction:输入 <code>[p0..p_{L-1}, r_0..r_{R-1}]</code>,预测 shift by 1 之后的。所以 <code>policy_logprobs[L-1]</code> 才是 <code>r_0</code> 的 logprob。但 buffer 里存的 <code>old_logprobs</code> 在 index <code>L</code> 的位置才是 <code>lp(r_0)</code>(没 shift)。修复之前,每个 IS ratio 都错位一个位置 —— policy gradient 算出来是 <code>exp(log P_new(r_t) - log P_old(r_{t-1}))</code>。错的,而且没声音。修法是 <code>fsdp2._forward_backward_microbatch</code> 里加一个 <code>old_logprobs[:, 1:]</code> 切片,以及一段把 shift 数学解释清楚的注释。</p>
+
+<h2 id="config">7. 配置</h2>
+
+<p>顶层一个 <code>ViberlConfig</code>,下面八个 sub-config:<code>ModelConfig</code>、<code>TrainingConfig</code>、<code>InferenceConfig</code>、<code>RolloutConfig</code>、<code>LossConfig</code>、<code>EnvConfig</code>、<code>ObservabilityConfig</code>、<code>RayConfig</code>。全部 Pydantic v2,全部 <code>frozen=True</code>,全部 <code>extra="forbid"</code>。YAML 里写错一个 key 立刻 Pydantic 报错,而不是默默走错配置。</p>
+
+<p>从 YAML 加载:</p>
+<pre><code>config = ViberlConfig.from_yaml("examples/gsm8k/config.yaml")
+Trainer(config).fit(agent_fn, env=env, num_steps=200)</code></pre>
+
+<p>跨 config 的 validator 在加载阶段就抓 shape 错误:<code>opsm_staleness_threshold &lt;= max_staleness_steps</code>、<code>lora_adapter_only</code> 必须 <code>lora_enabled</code>、<code>enable_partial_rollout</code> 必须 <code>async_enabled</code>、Ray 启用时 worker count 必须 ≥ 1 等等。</p>
+
+<p><strong>为什么不用 Hydra?</strong>因为 config composition 的魔法对人类用户友好,对需要 reason about 运行时实际值的 code agent 来说是噩梦。读到 YAML 是什么,跑起来就是什么。</p>
+
+<h2 id="ray">8. Ray 多机模式 — <code>viberl.distributed</code></h2>
+
+<p>默认的 <code>viberl.Trainer</code> 是单进程编排。<code>viberl.distributed.RayTrainer</code> 是另一条入口,通过 Ray 把 rollout 收集铺到多台机器上。</p>
+
+<h4>什么时候用它</h4>
+<p>默认单进程 trainer 够用的场景:</p>
+<ul><li>就一台机器(几张卡都行)。</li><li>瓶颈不是 rollout 收集。</li></ul>
+
+<p>需要 Ray 是当 <strong>rollout 是瓶颈</strong> —— 多轮 agentic 任务的典型情形,比如 BFCL、做网页浏览的 agent、任何每个 episode 是一长串 LLM 调用 + 工具调用的任务。把 rollout 并发度推上去,要么靠多 CPU core(单机跑很多 <code>agent_fn</code> 实例),要么靠多台机器(单节点装不下足够多的推理副本)。Ray 两个都给你。</p>
+
+<h4>Phase A 做了什么</h4>
+<div class="mono-diagram">                    Driver(head node,当前进程)
+                            │
+        ┌───────────────────┼───────────────────┐
+        ▼                   ▼                   ▼
+  TrainingActor x M    InferenceActor x N   RolloutActor x K
+   (单 actor 训练)      (vLLM TP rank)       (跑用户的 agent_fn)
+   Phase A 强制 M=1     可水平扩到多节点      BFCL 主要靠它扩</div>
+
+<p>每个训练 step:</p>
+<ol>
+  <li>Driver 把 <code>num_rollouts_per_step</code> 个 <code>run_episode</code> 调用 round-robin 派给 rollout actor。</li>
+  <li>每个 rollout actor 在自己本地的 env 实例上跑用户的 agent_fn,通过一个 <code>RayInterceptingLLM</code> 跟某个 inference actor 说话。</li>
+  <li>Trajectory 回到 driver,push 进 driver-local buffer。</li>
+  <li>Driver sample 一个 batch,发给唯一的 training actor。</li>
+  <li>Training actor 跑 forward/backward/optimizer,返回 loss metrics。</li>
+  <li>Driver 从 training actor 拿新 weights(作为 Ray ObjectRef),把这个 ref 发给每个 inference actor 做 <code>swap_weights</code>。Ray 的 plasma store 在节点内自动去重 —— 一个节点上的多个 actor 共享同一份 bundle,zero-copy。</li>
+  <li>Buffer 学到新 version,循环。</li>
+</ol>
+
+<h4>Phase A 明确不做的事</h4>
+<table>
+<tr><th>能力</th><th>状态</th><th>当前应对</th></tr>
+<tr><td>Multi-rank 训练跨 actor(NCCL PG bootstrap)</td><td>Stub(raise)</td><td>用一个 training actor + 大 <code>num_gpus</code>(actor 内部跑 FSDP2)</td></tr>
+<tr><td>NCCL bucketed 直传 weight</td><td>Stub</td><td>走 object store(>30B 模型会慢,但能跑)</td></tr>
+<tr><td>Actor crash 自动重启</td><td>没接</td><td><code>ray status</code> + 手动重启</td></tr>
+<tr><td>Auto-scaling</td><td>没接</td><td>按峰值预先把 <code>num_*_workers</code> 配大</td></tr>
+</table>
+<p>这些每一项都有显式的 raise 路径,配错了立刻报清楚的错,不会默默退化。</p>
+
+<h4>三种部署形态用同一份 config 文件</h4>
+
+<p><strong>1) 单机 CPU 冒烟测试(验线路)</strong> — 用 mock backend / mock server,无 GPU 无下载:</p>
+<pre><code>uv sync --extra ray
+uv run viberl train-ray examples/bfcl_ray/config.yaml</code></pre>
+<p>Ray 自动起本地 cluster。1 个 mock inference actor、1 个 mock training actor、4 个 rollout actor。5 个训练 step,JSONL 输出到 <code>runs/bfcl_ray_mock/metrics.jsonl</code>。</p>
+
+<p><strong>2) 单机真训练</strong> — 改 config 里 <code>engine: "vllm"</code>、<code>backend: "fsdp2"</code>、<code>weight_sync: "colocated_state_dict"</code>,以及把 <code>inference_resources_per_worker</code> / <code>training_resources_per_worker</code> 改成 <code>{ num_gpus: 1.0 }</code>。然后:</p>
+<pre><code>uv run viberl train-ray examples/bfcl_ray/config.yaml</code></pre>
+
+<p><strong>3) 多机真训练</strong> — head node 起 cluster,其它 node 加进来,head node 启动训练:</p>
+<pre><code># head node:
+ray start --head --port=6379
+
+# 每个 worker node(必须装了 viberl,且 Python 环境一致):
+ray start --address=&lt;head-ip&gt;:6379
+
+ray status                                              # 确认 cluster 看得到所有资源
+
+# head node 上:
+uv run viberl train-ray examples/bfcl_ray/config.yaml --address=auto</code></pre>
+<p><code>--address=auto</code> 让 Ray attach 到已存在的 cluster 而不是再起一个本地 cluster。停的时候:kill 训练命令,然后每个 node 上 <code>ray stop</code>。</p>
+
+<h4>RayConfig 的几个旋钮</h4>
+<pre><code>ray:
+  enabled: true               # 总开关。RayTrainer 强制要这个 = true
+  address: null               # null = 本地 cluster;"auto" = attach 已存在的
+  num_inference_workers: 4    # vLLM TP 组数;总 GPU = N × tensor_parallel_size
+  num_training_workers: 1     # Phase A 必须是 1
+  num_rollout_workers: 32     # BFCL 主要扩这个
+  inference_resources_per_worker: { num_gpus: 2.0 }   # 跟 TP size 匹配
+  training_resources_per_worker:  { num_gpus: 4.0 }   # 给 actor 内 FSDP2 用
+  rollout_resources_per_worker:   { num_cpus: 1.0 }</code></pre>
+<p>Ray scheduler 会把每个 actor 调度到满足 resource 规格的 node。不写 GPU 规格的话所有东西会扎堆 head node —— 通常不是你想要的。</p>
+
+<h4>跟 uv 的兼容性陷阱</h4>
+<p>Ray 2.50+ 有个 "uv integration":检测到 driver 跑在 <code>uv run</code> 下时,worker 也用 <code>uv run</code> 启 Python。这条路在 worker subprocess 的 cwd(Ray 自己的 session 目录,不是项目目录)走不通 —— uv 找不到 pyproject.toml,挑了一个错的 Python(没装 ray),raylet 重试 5 次后丢一个 <code>ActorUnschedulableError</code>,每次烧 6 分钟。</p>
+<p><strong>修法</strong>:在 import ray 之前设环境变量 <code>RAY_ENABLE_UV_RUN_RUNTIME_ENV=0</code>。<code>RayTrainer.fit</code> 用 <code>os.environ.setdefault</code> 替你设,<code>tests/conftest.py</code> 也设了。这样 Ray fall back 到用 <code>sys.executable</code> 直接起 worker —— 就是 venv 的 Python,有 ray。<strong>非 uv 环境下这个变量是 no-op。</strong></p>
+
+<h4>测试代码的 cloudpickle 注册</h4>
+<p>Test 文件不是 Python package(<code>tests/</code> 没 <code>__init__.py</code>,<code>pip install -e</code> 也不发测试文件),所以 cloudpickle 默认按 module path 序列化里面定义的 helper class / function,worker 反序列化时找不到 <code>test_ray_runner</code> 模块。<code>tests/test_ray_runner.py</code> 顶部用 <code>cloudpickle.register_pickle_by_value(sys.modules[__name__])</code> 强制按值序列化整个模块,绕过这个限制。这个细节只影响测试,生产代码用户写的 agent_fn 在某个真正的 Python module 里,正常 by-reference 就够。</p>
+
+<p>更细的 multi-node 操作指南在 <code>docs/multi-node-ray.md</code>。</p>
+
+<h2 id="what-works">9. 现在能跑什么</h2>
+<ul>
+  <li><span class="status-ok"></span>CPU 冒烟测试(<code>minimal_mock</code>)— 无 GPU。</li>
+  <li><span class="status-ok"></span>单卡 GSM8K:Qwen2.5-0.5B-Instruct + vLLM + FSDP2(无 wrap)+ <code>colocated_state_dict</code>。Policy 真的会更新。</li>
+  <li><span class="status-ok"></span>单卡 BFCL(多轮工具调用)。</li>
+  <li><span class="status-ok"></span>单节点多卡 FSDP2(via <code>torchrun</code>)— rank 0 上 all-gather 出完整 state_dict 给推理侧。</li>
+  <li><span class="status-ok"></span>LoRA 训练(单卡)+ <code>lora_adapter_only</code> sync — adapter 几 MB,&lt;1 ms 切。</li>
+  <li><span class="status-ok"></span>5 个 loss flavor × 4 个 IS correction 全部能用(GRPO / PPO / DAPO / RLOO / REINFORCE++ × none / TIS / TOPR / CISPO / OPSM)。</li>
+  <li><span class="status-ok"></span>Async streaming rollout(<code>rollout.async_enabled: true</code>)。</li>
+  <li><span class="status-ok"></span>Partial rollout stash/resume(<code>enable_partial_rollout: true</code>)— scheduler 那一层接通了;真实 KV-cache 复用是 Phase 2,当前 inference engine 的 <code>abort_request</code> 返回 <code>None</code>,链路还是完整 exercise 了的。</li>
+  <li><span class="status-ok"></span>SGLang 作为替代推理引擎(只有生成路径)。</li>
+  <li><span class="status-ok"></span>JSONL metrics + 可选 wandb。</li>
+  <li><span class="status-ok"></span>Ray 多机模式(<code>viberl.distributed.RayTrainer</code>)— BFCL Ray 例子能跑,166 个测试包含 8 个 Ray e2e 测试,17 秒跑完。</li>
+  <li><span class="status-ok"></span>166 个 CPU 测试 16 秒跑完。</li>
+</ul>
+
+<h2 id="not-yet">10. 还跑不了什么</h2>
+<p>不是"忘了",是"碰这个会清楚地 raise"。没有半成品。</p>
+<ul>
+  <li><span class="status-todo"></span><strong>跨进程 weight sync</strong>(<code>cuda_ipc</code>、<code>bucketed_nccl</code>)— stub。Ray 模式下走 <code>colocated_state_dict</code> + Ray plasma 也能跨节点,只是大模型偏慢。</li>
+  <li><span class="status-todo"></span><strong>多 rank training 跨 Ray actor</strong>(NCCL PG bootstrap)— stub。<code>RayConfig.num_training_workers > 1</code> 会 raise。当前用一个 training actor + actor 内部 FSDP2(<code>num_gpus &gt; 1</code>)。</li>
+  <li><span class="status-todo"></span><strong>多卡 FSDP + LoRA-only sync</strong>:per-rank shard 不会 all-gather。会 raise 让你换 <code>colocated_state_dict</code>。</li>
+  <li><span class="status-todo"></span><strong>SGLang LoRA</strong>:state_dict 提取那侧能跑,SGLang adapter-load API 要文件路径,wrapper 是 Phase 2。</li>
+  <li><span class="status-todo"></span><strong>SGLang abort/resume</strong>:stub。partial rollout 用 vLLM。</li>
+  <li><span class="status-todo"></span><strong>Per-forward-pass weight swap</strong>(PipelineRL 风格)。最快但要改推理引擎内部。</li>
+  <li><span class="status-todo"></span><strong>显式 KV-cache handoff on resume</strong>:当前是把已生成的 prefix 拼到新 prompt 里,靠引擎自己的 prefix caching。Phase 2 接显式 handoff。</li>
+  <li><span class="status-todo"></span><strong>Megatron-Core backend</strong>:骨架,会 raise。Phase 2。</li>
+  <li><span class="status-todo"></span><strong>Kimi15 IS correction</strong>:<code>is_correction: "kimi15"</code> 会 raise(论文还没 public)。用 TIS / TOPR / CISPO。</li>
+  <li><span class="status-todo"></span><strong>Multi-agent Episode DAG</strong>:<code>Episode</code> 数据结构准备好了,orchestrator 没接(Phase 2)。</li>
+  <li><span class="status-todo"></span><strong>Checkpoint resume</strong>:<code>save_checkpoint</code> 写得出来,<code>load_checkpoint</code> 还没。</li>
+  <li><span class="status-todo"></span><strong>MoE expert-parallel weight sync</strong>、<strong>FP8 rollout</strong>、<strong>scale-mode K8s orchestrator</strong>、<strong>Ray actor 自动重启 / fault tolerance</strong> — 都是 Phase 2+。</li>
+</ul>
+
+<h2 id="run">11. 在新机器上跑起来</h2>
+
+<h3>11.1 五分钟 CPU 测试(任何笔记本)</h3>
+<pre><code>curl -LsSf https://astral.sh/uv/install.sh | sh
+source $HOME/.local/bin/env
+
+git clone &lt;your-viberl-repo&gt; viberl
+cd viberl
+
+uv sync                     # 创建 .venv,装 CPU 依赖,30-120s
+uv run viberl train examples/minimal_mock/config.yaml
+</code></pre>
+<p>预期输出:5 个 step,每个 step 一行 progress。Run 写到 <code>runs/minimal_mock/metrics.jsonl</code>。能跑通 = 安装是对的。</p>
+
+<h3>11.2 单卡 GSM8K</h3>
+<pre><code>uv sync --extra vllm        # 加 vllm,首次 2-5 分钟
+
+# 选填:固定用哪几张卡
+export CUDA_VISIBLE_DEVICES=0,1
+
+uv run viberl train examples/gsm8k/config.yaml
+</code></pre>
+<p>预期早期输出:vLLM 启动 log,然后 <code>[viberl] step=0 | policy_loss=... | buffer/size=64 | buffer/mean_reward=0.02</code> 每步更新。另开终端用 <code>tail -f runs/gsm8k_qwen25_05b/metrics.jsonl</code> 看实时。</p>
+
+<h3>11.3 启用 wandb(可选)</h3>
+<pre><code>uv sync --extra vllm --extra wandb
+uv run wandb login          # 每台机器一次</code></pre>
+<p>config 里:</p>
+<pre><code>observability:
+  run_name: "gsm8k_qwen25_05b"
+  output_dir: "runs"
+  wandb_enabled: true
+  wandb_project: "viberl-gsm8k"
+  log_every_n_steps: 1</code></pre>
+<p>JSONL 还在并行写。</p>
+
+<h3>11.4 单节点多卡</h3>
+<p>FSDP2 用 <code>torchrun</code>:</p>
+<pre><code>uv sync --extra vllm
+CUDA_VISIBLE_DEVICES=0,1,2,3 torchrun --nproc_per_node=2 \
+    examples/gsm8k/run.py</code></pre>
+<p>例子脚本 <code>examples/gsm8k/run.py</code> 是个 <code>Trainer(config).fit(...)</code> 的薄壳。8×H100 推荐切分见 <code>docs/8-gpu-setup.md</code>。</p>
+
+<h3>11.5 多机 Ray 跑 BFCL</h3>
+<pre><code>uv sync --extra ray --extra vllm
+
+# head node:
+ray start --head --port=6379
+
+# 每个 worker node:
+ray start --address=&lt;head-ip&gt;:6379
+
+# 改 config:把 engine/backend/weight_sync 改成真版本,
+# 把 num_inference_workers / num_rollout_workers 调到你想要的并发度
+
+# head node 上:
+uv run viberl train-ray examples/bfcl_ray/config.yaml --address=auto</code></pre>
+<p>详见 <a href="#ray">§8</a> 和 <code>docs/multi-node-ray.md</code>。</p>
+
+<h3>11.6 常见坑</h3>
+<ul>
+  <li>vLLM 启动 <code>CUDA out of memory</code> → <code>inference.gpu_memory_utilization</code> 从 0.80 降到 0.70,或者单卡时设 <code>tensor_parallel_size: 1</code>。</li>
+  <li><code>could not locate the underlying model inside the vLLM engine</code> → vllm 版本内部路径不一样。打开 <code>src/viberl/inference/vllm_server.py</code>,找 <code>_locate_vllm_model</code>,加一条匹配你 <code>pip show vllm</code> 版本的链。修完写到 <code>experiences.md</code>。</li>
+  <li>模型下载慢 → <code>export HF_HUB_ENABLE_HF_TRANSFER=1</code>,或者预下载并设 <code>HF_HOME</code> 到快盘。</li>
+  <li>训练 step 1 就 NaN → 确认 <code>model.dtype: "bfloat16"</code>,确认 GPU 支持 bf16(Ampere 及之后)。</li>
+  <li>YAML 加载时 Pydantic 报 validation error → config 字段名打错。错误信息会说是哪个字段。</li>
+  <li>Ray 模式下 actor 启动卡 5-6 分钟 → 99% 是 <code>RAY_ENABLE_UV_RUN_RUNTIME_ENV</code> 那个坑。<a href="#ray">§8 末</a> 有详解;RayTrainer 自己会设,但如果你直接调 <code>ray.init</code> 又用 <code>uv run</code>,记得提前设 <code>RAY_ENABLE_UV_RUN_RUNTIME_ENV=0</code>。</li>
+</ul>
+
+<p>每步预期输出的完整 walkthrough 在 <code>docs/tutorial.md</code>。运维上踩过的坑在 <code>experiences.md</code>。</p>
+
+<h2 id="faq">12. 容易搞错的几个点</h2>
+
+<ul>
+  <li><strong>Trainer 起了第二个 event loop 在另一个线程里。</strong>原因见 <a href="#threads">§5</a>。碰到 "no running event loop" 先看自己在哪个线程。</li>
+  <li><strong><code>Step</code> 是 frozen 的。</strong>要"改"一个 step 用 <code>step.model_copy(update={"reward": r})</code>。见 <code>InterceptingLLM.finish</code>。</li>
+  <li><strong>GRPO 按 prompt hash 分组。</strong>同一个 prompt 的两条 trajectory 是一组,advantage 在组内标准化。<code>_hash_prompt</code> 用 blake2b(跨 run 稳定),不是 Python 内置 <code>hash</code>(进程随机)。</li>
+  <li><strong>每个 config class <code>extra="forbid"</code></strong> 意味着 YAML 里写错字立刻报错。这是故意的。</li>
+  <li><strong>没有全局状态,没有 registry,没有动态 import。</strong>换 server 或 backend 是改 config。扩展是加文件 + 加 import。</li>
+  <li><strong>两个 "staleness" 旋钮不一样。</strong><code>max_staleness_steps</code> 是正确性界,<code>staleness_alpha</code> 是 scheduler 容量倍数。别混。<a href="#buffer">§4.5</a> 详细讲。</li>
+  <li><strong>wandb 是可选的。</strong>默认只 JSONL。<code>uv sync --extra wandb</code> + config 打开。</li>
+  <li><strong>老文档里 <code>Step.is_partial</code> / <code>continuation_state</code> 这两个字段已经删了。</strong>Partial rollout 现在是 <code>viberl/rollout/continuation.py</code> 里独立的 <code>PartialRolloutState</code> 数据结构,scheduler 把它放在 buffer 的 partial slot。<code>Step</code> 永远代表一段完整生成。</li>
+  <li><strong>Async 模式下 staleness 可能是负的。</strong>如果一条 rollout 是在 V+1 上跑的,但 trainer 还没 <code>set_current_version(V+1)</code>,这个 sample 的 staleness 是 -1。当成"至少和当前一样新"接受。正常。</li>
+  <li><strong>Ray 模式不替代单进程模式 — 是另一条入口。</strong>大部分 GSM8K / 单机 BFCL 训练不需要 Ray。Ray 的价值是当 rollout 并发度成为瓶颈、或者要跨机器扩。把 <code>viberl.Trainer</code> 当默认,需要时再切到 <code>viberl.distributed.RayTrainer</code>。</li>
+  <li><strong>Ray 模式下 <code>num_training_workers</code> 当前必须是 1。</strong>Phase A 单 training actor。多 actor 之间走 NCCL PG 是 Phase B。要多卡训练就把单 training actor 的 <code>num_gpus</code> 调大,actor 内部跑 FSDP2。</li>
+</ul>
+
+<hr>
+
+<p class="meta">代码看到这里之后想再深入,推荐这几个文件:<code>src/viberl/core/types.py</code>(数据模型)、<code>src/viberl/training/losses.py</code>(loss 数学)、<code>src/viberl/rollout/scheduler.py</code>(async 不变量)、<code>src/viberl/distributed/runner.py</code>(Ray 入口)、<code>docs/tutorial.md</code>(端到端配方)、<code>docs/multi-node-ray.md</code>(Ray 操作)、<code>docs/8-gpu-setup.md</code>(H100 部署)、<code>the internal design notes</code>(效率设计)。</p>
+
+</body>
+</html>

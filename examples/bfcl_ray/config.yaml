@@ -1,0 +1,104 @@
+# BFCL multi-turn tool-calling training, Ray-distributed (Phase A).
+#
+# What this config does that the single-process examples/bfcl/config.yaml
+# does NOT:
+#   - Spins up Ray actors so rollouts can fan out across many CPUs / nodes.
+#   - Decouples inference, training, and rollout into separate processes.
+#   - Lets you scale rollout concurrency independently of training without
+#     touching code (just bump `ray.num_rollout_workers`).
+#
+# Three deployment patterns this same file supports:
+#
+# 1) **Local single-machine smoke test** (CPU mock — verifies the wiring):
+#       viberl train-ray examples/bfcl_ray/config.yaml
+#    No GPU, no model download, no real cluster. Uses the mock inference
+#    server + mock training backend (set below). Should produce a
+#    `runs/bfcl_ray_mock/metrics.jsonl` file in under a minute.
+#
+# 2) **Single-machine real training** (one box with GPUs):
+#    Override the inference + training backends to real ones:
+#       --num-steps 50  +  edit `inference.engine` and `training.backend`.
+#    Local Ray cluster auto-spawns; one inference actor on the GPU, one
+#    training actor on the GPU, several rollout actors on CPU.
+#
+# 3) **Multi-node real training**:
+#       # head node:
+#       ray start --head
+#       # other nodes:
+#       ray start --address=<head-ip>:6379
+#       # head node:
+#       viberl train-ray examples/bfcl_ray/config.yaml --address=auto
+#    Ray's scheduler places actors on nodes that satisfy their resource
+#    specs (`num_gpus: 1.0` for inference/training, CPU for rollout).
+#
+# This file ships with the mock backends so the smoke test works on any
+# laptop. Switching to real training is two line edits — see comments.
+
+model:
+  name: "mock"               # Switch to "Qwen/Qwen2.5-0.5B-Instruct" (or larger) for real training.
+  trust_remote_code: false
+  dtype: "bfloat16"
+
+training:
+  backend: "mock"            # Switch to "fsdp2" for real training.
+  num_gpus: 1
+  learning_rate: 5.0e-7
+  weight_decay: 0.0
+  grad_clip: 1.0
+  micro_batch_size: 4
+  gradient_accumulation_steps: 2     # effective batch = 8
+  num_steps: 5                       # smoke test; raise to 200+ for real runs
+  warmup_steps: 0
+  seed: 42
+
+inference:
+  engine: "mock"             # Switch to "vllm" for real generation.
+  weight_sync: "mock"        # Switch to "colocated_state_dict" once engine="vllm" + backend="fsdp2".
+  tensor_parallel_size: 1
+  gpu_memory_utilization: 0.80
+  max_model_len: 4096
+  enable_prefix_caching: true
+
+rollout:
+  num_rollouts_per_step: 8   # small for the smoke test; raise for real runs
+  group_size: 4
+  max_response_tokens: 256
+  temperature: 0.7
+  top_p: 0.95
+  max_turns: 4
+  max_staleness_steps: 4
+
+loss:
+  flavor: "grpo"
+  is_correction: "tis"
+  clip_ratio: 0.2
+  tis_max_ratio: 2.0
+  kl_coef: 0.0               # KL stays off for mock; turn on for real training.
+  kl_type: "k3"
+  advantage_normalize: true
+
+env:
+  name: "bfcl"
+  split: "train"
+  seed: 42
+
+ray:
+  enabled: true
+  address: null              # null = local cluster; "auto" = connect to ray-start cluster
+  num_inference_workers: 1   # one inference actor; bump for >1 GPU inference scale-out
+  num_training_workers: 1    # Phase A: must be 1 (multi-rank-via-Ray actor is Phase B)
+  num_rollout_workers: 4     # the BFCL knob — each one runs episodes sequentially against a shared inference pool
+  # Resource specs are passed to ray.remote(...). Defaults (CPU-only) work
+  # for the mock smoke test. For real GPU training, override:
+  #   inference_resources_per_worker: { num_gpus: 1.0 }
+  #   training_resources_per_worker:  { num_gpus: 1.0 }
+  inference_resources_per_worker: { num_cpus: 1.0 }
+  training_resources_per_worker:  { num_cpus: 1.0 }
+  rollout_resources_per_worker:   { num_cpus: 1.0 }
+
+observability:
+  run_name: "bfcl_ray_mock"
+  output_dir: "runs"
+  wandb_enabled: false
+  log_every_n_steps: 1
+  save_every_n_steps: 100

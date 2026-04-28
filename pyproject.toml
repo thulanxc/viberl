@@ -1,0 +1,119 @@
+[project]
+name = "viberl"
+version = "0.1.0"
+description = "Agentic RL training framework — vibe-coding friendly."
+readme = "README.md"
+requires-python = ">=3.12"
+license = { text = "Apache-2.0" }
+authors = [{ name = "viberl contributors" }]
+keywords = ["reinforcement-learning", "llm", "agentic", "rl", "post-training"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "License :: OSI Approved :: Apache Software License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+# Version floors are chosen based on the features we actually use:
+#   - torch>=2.5: stable FSDP2 composable APIs (fully_shard, init_device_mesh)
+#   - transformers>=4.45: stable support for recent Qwen / Llama families
+#   - pydantic>=2.6: frozen models + ConfigDict(extra="forbid") behavior we rely on
+#   - numpy>=1.26: stable API for advantage-estimator pure functions
+#   - pyyaml>=6.0: safe_load behavior we rely on
+#   - httpx>=0.27: async client used by the SGLang HTTP adapter
+dependencies = [
+    "pydantic>=2.6,<3.0",
+    "numpy>=1.26",
+    "torch>=2.5",
+    "transformers>=4.45",
+    "datasets>=2.19",
+    "rich>=13.7",
+    "typer>=0.12",
+    "pyyaml>=6.0",
+    "httpx>=0.27",
+    # wandb is a core dep because viberl defaults ``wandb_enabled=True``
+    # and matches verl/slime/AReaL's "logging is part of training, not
+    # an extra" stance. The logger gracefully falls back to JSONL-only
+    # if wandb fails to initialize, but the package must be importable.
+    "wandb>=0.16",
+]
+
+# Optional extras. Each one unlocks a code path; core viberl works without any of them.
+#
+#   lora    — PEFT LoRA training path (training/lora.py + LoRA weight sync).
+#   vllm    — vLLM inference backend. Pin >=0.8 because that's where the
+#             model_executor / model_runner path viberl drives stabilised.
+#   sglang  — SGLang inference backend. Pin >=0.4 for async engine API.
+#   megatron— placeholder for the Phase-2 Megatron backend.
+#   ray     — multi-node orchestration via Ray (viberl.distributed). Pin >=2.10
+#             for stable async actors and placement groups.
+#   dev     — unit + property tests, lint.
+#
+# (wandb is a core dep — see ``dependencies`` above. To turn off W&B at
+# runtime, set ``ObservabilityConfig.wandb_enabled=False`` or
+# ``wandb_mode="disabled"``.)
+#
+# Install what you need:
+#   pip install "viberl"
+#   pip install "viberl[vllm]"
+#   pip install "viberl[vllm,lora]"
+#   pip install "viberl[ray,vllm]"     # multi-node orchestration
+#   pip install "viberl[dev]"
+[project.optional-dependencies]
+lora = ["peft>=0.12"]
+vllm = ["vllm>=0.8.0,<0.13"]   # 0.13 dropped disable_mm_preprocessor_cache; pin upper for now
+sglang = ["sglang>=0.4.5"]      # update_weights_from_tensor + flush_cache fixes from #14486
+ray = ["ray[default]>=2.10"]
+# Megatron-Core training backend. Heavyweight deps that only make sense
+# on a CUDA + Linux x86_64 box; install only when you actually use it.
+#   - megatron-core: the parallelism + GPTModel + DistributedOptimizer
+#   - mbridge: the third-party HF↔Megatron weight bridge (verl/AReaL
+#              default). Avoids hand-rolling the per-architecture weight
+#              conversion table for Qwen / Llama / Mistral / etc.
+#   - transformer-engine: required by Megatron's transformer layers
+#                         (FlashAttention backend, fused norms, etc.).
+megatron = [
+    "megatron-core>=0.14.0",
+    "mbridge>=0.1.0",
+    "transformer-engine>=2.0.0",
+]
+otel = ["opentelemetry-api>=1.25", "opentelemetry-sdk>=1.25"]
+dev = [
+    "pytest>=8.0",
+    "pytest-asyncio>=0.23",
+    "hypothesis>=6.100",
+    "ruff>=0.4",
+    "mypy>=1.10",
+]
+
+[project.scripts]
+viberl = "viberl.cli:main"
+
+[build-system]
+requires = ["setuptools>=61", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "N", "UP", "B", "SIM", "RUF"]
+# Ignored rules and why:
+#   E501   — formatter owns line length.
+#   RUF002 — ambiguous unicode (e.g. × for multiplication, π for pi)
+#            appears in our docstrings by design; the characters carry
+#            semantic meaning for ML readers.
+#   RUF003 — same, but for comments.
+#   SIM105 — `try: ... except: pass` → contextlib.suppress is fine
+#            but also slightly harder to read for agents; don't force.
+ignore = ["E501", "RUF002", "RUF003", "SIM105"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = "test_*.py"
+asyncio_mode = "auto"
+addopts = "-q --strict-markers"

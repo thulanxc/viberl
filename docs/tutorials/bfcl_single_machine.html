@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>viberl · BFCL 单机训练教程</title>
+<style>
+:root {
+  --bg: #fbfaf7;
+  --panel: #ffffff;
+  --text: #2d3748;
+  --muted: #718096;
+  --h1: #1a365d;
+  --h2: #2b6cb0;
+  --h3: #2c7a7b;
+  --code-bg: #edf2f7;
+  --code-text: #2d3748;
+  --inline-bg: #e6fffa;
+  --inline-text: #234e52;
+  --link: #3182ce;
+  --tip-bg: #f0fff4;
+  --tip-border: #38a169;
+  --warn-bg: #fffaf0;
+  --warn-border: #d69e2e;
+  --note-bg: #ebf8ff;
+  --note-border: #3182ce;
+  --border: #e2e8f0;
+}
+* { box-sizing: border-box; }
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", Helvetica, Arial, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  line-height: 1.8;
+  margin: 0;
+  padding: 0 0 80px 0;
+  font-size: 16px;
+}
+.wrap { max-width: 880px; margin: 0 auto; padding: 48px 32px; }
+h1 { color: var(--h1); font-size: 2.2rem; margin: 0 0 8px 0; font-weight: 700; letter-spacing: -0.01em; }
+.sub { color: var(--muted); font-size: 1.05rem; margin-bottom: 32px; }
+h2 { color: var(--h2); font-size: 1.4rem; margin: 48px 0 16px 0; padding-bottom: 8px; border-bottom: 2px solid var(--border); font-weight: 650; }
+h3 { color: var(--h3); font-size: 1.1rem; margin: 24px 0 8px 0; font-weight: 600; }
+p { margin: 12px 0; }
+a { color: var(--link); text-decoration: none; }
+a:hover { text-decoration: underline; }
+ul, ol { margin: 8px 0; padding-left: 28px; }
+li { margin: 4px 0; }
+code { background: var(--inline-bg); color: var(--inline-text); padding: 2px 6px; border-radius: 4px; font-family: "SF Mono", Menlo, Monaco, Consolas, monospace; font-size: 0.9em; }
+pre { background: var(--code-bg); color: var(--code-text); padding: 16px 18px; border-radius: 8px; overflow-x: auto; border: 1px solid var(--border); margin: 16px 0; font-family: "SF Mono", Menlo, Monaco, Consolas, monospace; font-size: 0.88em; line-height: 1.55; }
+pre code { background: transparent; color: inherit; padding: 0; font-size: inherit; }
+.callout { margin: 20px 0; padding: 14px 18px; border-left: 4px solid; border-radius: 4px; font-size: 0.95em; }
+.tip { background: var(--tip-bg); border-color: var(--tip-border); }
+.warn { background: var(--warn-bg); border-color: var(--warn-border); }
+.note { background: var(--note-bg); border-color: var(--note-border); }
+.callout strong { display: block; margin-bottom: 4px; }
+table { border-collapse: collapse; width: 100%; margin: 16px 0; font-size: 0.92em; }
+th, td { text-align: left; padding: 8px 12px; border: 1px solid var(--border); }
+th { background: #f7fafc; font-weight: 600; }
+.toc { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 18px 22px; margin: 24px 0 36px 0; }
+.toc-title { font-weight: 600; color: var(--h2); margin-bottom: 8px; }
+.toc ol { margin: 0; padding-left: 22px; }
+.toc li { margin: 2px 0; }
+.tag { display: inline-block; background: #e6fffa; color: #234e52; padding: 2px 10px; border-radius: 12px; font-size: 0.78em; font-weight: 600; margin-right: 6px; vertical-align: middle; }
+hr { border: none; border-top: 1px solid var(--border); margin: 40px 0; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<h1>BFCL · 单机训练教程</h1>
+<div class="sub">
+  <span class="tag">BFCL</span><span class="tag">单机</span><span class="tag">多轮</span><span class="tag">工具调用</span>
+  在一台机器上跑通 BFCL 风格多轮工具调用 GRPO 训练的逐步指南。假设 <code>viberl/</code> 文件夹已经存在，但环境还没装。
+</div>
+
+<div class="toc">
+  <div class="toc-title">目录</div>
+  <ol>
+    <li><a href="#prereq">硬件与系统前置条件</a></li>
+    <li><a href="#uv">安装 <code>uv</code></a></li>
+    <li><a href="#sync">安装 viberl 及其依赖</a></li>
+    <li><a href="#verify">验证安装是否成功</a></li>
+    <li><a href="#bfcl">BFCL 和 GSM8K 有什么不同</a></li>
+    <li><a href="#config">阅读 config 文件</a></li>
+    <li><a href="#launch">启动训练</a></li>
+    <li><a href="#monitor">观察训练进度</a></li>
+    <li><a href="#troubleshoot">常见故障排查</a></li>
+  </ol>
+</div>
+
+<h2 id="prereq">1. 硬件与系统前置条件</h2>
+
+<p>BFCL 比 GSM8K 更耗带宽，因为每个 episode 最多会走 4 轮 agent ↔ 工具交互——每一轮都是一次独立的 vLLM generate 调用。硬件最低要求和单机 GSM8K 一致：</p>
+
+<ul>
+  <li><strong>操作系统</strong>：Linux x86_64（Ubuntu 22.04+）。</li>
+  <li><strong>GPU</strong>：NVIDIA 显卡，显存 ≥ 24 GB。仓库里 config 默认双卡（vLLM TP=2）；只有一块 24 GB 卡的话把 <code>tensor_parallel_size</code> 改成 <code>1</code>。</li>
+  <li><strong>CUDA 驱动</strong>：≥ 12.1。</li>
+  <li><strong>Python</strong>：3.12（<code>uv</code> 自动管）。</li>
+  <li><strong>磁盘</strong>：约 30 GB 可用。BFCL 自带一个微型 fixture，所以不需要下载大数据集——只下载模型。</li>
+  <li><strong>网络</strong>：能 HTTPS 访问 <code>huggingface.co</code> 和 <code>pypi.org</code>。</li>
+</ul>
+
+<h2 id="uv">2. 安装 <code>uv</code></h2>
+
+<pre><code>curl -LsSf https://astral.sh/uv/install.sh | sh
+source $HOME/.local/bin/env</code></pre>
+
+<p>验证：</p>
+
+<pre><code>uv --version
+# 期望输出：uv 0.4.x 或更新</code></pre>
+
+<h2 id="sync">3. 安装 viberl 及其依赖</h2>
+
+<p>进入 <code>viberl/</code> 文件夹：</p>
+
+<pre><code>cd viberl
+uv sync --extra vllm --extra dev</code></pre>
+
+<p>这一步会创建 <code>./.venv/</code>，按 <code>uv.lock</code> 钉死的版本装上 <code>torch 2.9.0</code> / <code>transformers 4.57.6</code> / <code>vllm 0.12.0</code> / <code>pydantic 2.13.2</code>，以及 pytest、hypothesis、ruff、mypy；最后把 viberl 自身以可编辑模式装进去，注册 <code>viberl</code> 命令。</p>
+
+<div class="callout note">
+  <strong>这一步要多久？</strong>
+  正常网速 5–10 分钟。<code>vllm</code> + <code>torch</code> 加起来差不多占了所有时间和 ~4 GB 磁盘。
+</div>
+
+<h2 id="verify">4. 验证安装是否成功</h2>
+
+<pre><code>uv run viberl doctor</code></pre>
+
+<p>健康输出：</p>
+
+<pre><code>viberl         0.1.0
+python         3.12.x
+torch          2.9.0
+transformers   4.57.6
+vllm           0.12.0
+gpus           2 (NVIDIA H100 80GB, NVIDIA H100 80GB)</code></pre>
+
+<p>顺手再跑一遍 CPU 测试套件，确认环境本身没问题：</p>
+
+<pre><code>uv run pytest tests/ -q
+# 期望：所有测试在 90 秒内通过</code></pre>
+
+<h2 id="bfcl">5. BFCL 和 GSM8K 有什么不同</h2>
+
+<p>仓库里 <code>viberl/env/bfcl.py</code> 是 Berkeley Function-Calling Leaderboard（BFCL）的迷你自包含版本。它不是一个真正的 BFCL 评测——只是用三个小任务来跑通 viberl 多轮 rollout、工具分发、<code>tool_calls</code>-填充的 <code>Step</code> 这条代码路径。</p>
+
+<p>agent 能调用的工具：</p>
+
+<ul>
+  <li><code>calculator(expression)</code>——受限的 Python 算术表达式求值。</li>
+  <li><code>search(query)</code>——按任务自带的 key→value 表查询固定答案。</li>
+</ul>
+
+<p>奖励规则（见 <code>BFCLEnv.step</code>）：</p>
+
+<ul>
+  <li><strong>+1.0</strong>：最终答案正确（用 <code>\boxed{...}</code>、"answer:&nbsp;…"、"let's go with&nbsp;…"、"final answer&nbsp;…" 中任一形式提交）。</li>
+  <li><strong>−0.1 / 多调一次工具</strong>：超出预期的工具调用每多一次扣 0.1，整体不会扣到 0 以下。</li>
+  <li><strong>0</strong>：超时（agent 在 <code>max_turns</code> 内没给出最终答案）。</li>
+</ul>
+
+<div class="callout tip">
+  <strong>为什么只有三个任务？</strong>
+  这是为了跑通多轮 pipeline 的烟雾测试，不是为了衡量工具调用质量。要换成真正的 BFCL 数据集很简单：用 <code>--agent-module yourmod:fn,yourmod:env_factory</code> 把你自己的 <code>@agent</code> 函数和 env 工厂指过去就行。
+</div>
+
+<h2 id="config">6. 阅读 config 文件</h2>
+
+<p>打开 <code>examples/bfcl/config.yaml</code>。关键旋钮：</p>
+
+<table>
+  <tr><th>字段</th><th>默认值</th><th>含义</th></tr>
+  <tr><td><code>model.name</code></td><td><code>Qwen/Qwen2.5-0.5B-Instruct</code></td><td>最小的 Qwen2.5 instruct。换成 1.5B / 7B 配置不变。</td></tr>
+  <tr><td><code>training.num_gpus</code></td><td><code>1</code></td><td>FSDP2 训练用的 rank 数。0.5B 单卡足够。</td></tr>
+  <tr><td><code>inference.tensor_parallel_size</code></td><td><code>2</code></td><td>vLLM tensor parallelism。单卡机器改 <code>1</code>。</td></tr>
+  <tr><td><code>rollout.max_turns</code></td><td><code>4</code></td><td>每个 episode 的硬性轮数上限。BFCL 任务最多 2 次工具调用 + 1 次最终回答，所以 4 已经很宽松。</td></tr>
+  <tr><td><code>rollout.num_rollouts_per_step</code></td><td><code>64</code></td><td>每个优化器步收集的 trajectory 数量。</td></tr>
+  <tr><td><code>training.num_steps</code></td><td><code>200</code></td><td>优化器步数。这个 fixture 上 BFCL 收敛很快，100 步就能看到明显提升。</td></tr>
+</table>
+
+<div class="callout tip">
+  <strong>只有一块 GPU？</strong>
+  不用改 YAML，命令行覆盖：
+  <pre><code>uv run viberl train examples/bfcl/config.yaml \
+  --inference.tensor_parallel_size 1 \
+  --inference.gpu_memory_utilization 0.55</code></pre>
+</div>
+
+<h2 id="launch">7. 启动训练</h2>
+
+<p>双卡机器，默认 config：</p>
+
+<pre><code>uv run viberl train examples/bfcl/config.yaml</code></pre>
+
+<p>启动顺序：</p>
+
+<ol>
+  <li><strong>模型下载</strong>（约 1 分钟）。</li>
+  <li><strong>vLLM 引擎初始化</strong>（约 30 秒）。</li>
+  <li><strong>FSDP2 包装</strong>（约 10 秒）。</li>
+  <li><strong>多轮 rollout</strong>：每个 episode 会日志 <code>turn=0 tool=calculator …</code>，最后到 <code>turn=N final_answer …</code>。</li>
+  <li><strong>每步指标</strong>：
+    <pre><code>[viberl] step=0 | buffer/size=64 | buffer/mean_reward=0.10 | bfcl/correct_frac=0.18 | bfcl/mean_tool_calls=2.7 | policy_loss=0.022 | mean_kl=0.001</code></pre>
+  </li>
+</ol>
+
+<p>BFCL 一个 step 大约 10–15 秒（比 GSM8K 慢，因为每个 rollout 要做多次 generate 调用）。双卡 H100 上 200 步约 40–55 分钟。</p>
+
+<div class="callout note">
+  <strong>"在正常工作"长什么样</strong>：
+  <code>buffer/mean_reward</code> 从 ~0.05–0.15 在 100 步内爬到 0.55+；<code>bfcl/correct_frac</code> 同步上升；<code>bfcl/mean_tool_calls</code> 慢慢往 2.0（预期值）收敛——说明模型学会不再乱调工具。
+</div>
+
+<h2 id="monitor">8. 观察训练进度</h2>
+
+<p>指标实时写到 <code>runs/bfcl_qwen25_05b/metrics.jsonl</code>，每行一个 JSON：</p>
+
+<pre><code># 最新一步
+tail -1 runs/bfcl_qwen25_05b/metrics.jsonl | jq
+
+# reward 和工具调用次数随时间变化
+uv run python -c "
+import json
+for line in open('runs/bfcl_qwen25_05b/metrics.jsonl'):
+    d = json.loads(line)
+    print(d.get('step'), d.get('buffer/mean_reward'), d.get('bfcl/mean_tool_calls'))
+"</code></pre>
+
+<p>checkpoint 默认每 50 步保存到 <code>runs/bfcl_qwen25_05b/ckpts/step-N/</code>（由 <code>observability.save_every_n_steps</code> 控制）。</p>
+
+<p>想用 W&amp;B 看曲线，把 <code>observability.wandb_enabled: true</code>、<code>wandb_project: viberl-bfcl</code> 写到 YAML 里，训练前 <code>wandb login</code> 一次。</p>
+
+<h2 id="troubleshoot">9. 常见故障排查</h2>
+
+<h3>很多 episode 在工具循环里超时</h3>
+<p>默认 <code>max_turns=4</code>。如果 <code>bfcl/timeout_frac &gt; 0.2</code>，要么放宽：</p>
+<pre><code>--rollout.max_turns 6</code></pre>
+<p>要么压缩每轮回答长度：</p>
+<pre><code>--rollout.max_response_tokens 256</code></pre>
+
+<h3>reward 卡在 0.0–0.1 不动</h3>
+<p>多半是模型没按 env 期望的格式给出最终答案。挑一条 rollout 的输出读一下——如果它没用 <code>\boxed{...}</code> 或 "answer:&nbsp;…"，<em>在 <code>examples/bfcl/run.py</code> 里把 system prompt 改一下</em>，强制模型用其中一种格式。</p>
+
+<h3>vLLM 启动时 OOM</h3>
+<p>调低：</p>
+<pre><code>--inference.gpu_memory_utilization 0.50 \
+--inference.max_model_len 2048</code></pre>
+
+<h3>训练 step 时 OOM</h3>
+<p>缩 microbatch，累积步数翻倍：</p>
+<pre><code>--training.micro_batch_size 2 \
+--training.gradient_accumulation_steps 4   # 有效 batch 仍然 = 8</code></pre>
+
+<h3>NCCL 在启动时卡住</h3>
+<p>单机的 workaround：</p>
+<pre><code>NCCL_P2P_DISABLE=1 NCCL_IB_DISABLE=1 uv run viberl train examples/bfcl/config.yaml</code></pre>
+
+<h3>找不到 <code>viberl</code> 命令</h3>
+<p>每个命令都加 <code>uv run</code> 前缀，或者先激活 venv：</p>
+<pre><code>source .venv/bin/activate
+viberl train examples/bfcl/config.yaml</code></pre>
+
+<hr>
+
+<p style="color:var(--muted); font-size:0.9em; text-align:center;">
+  训练跑完后，<code>runs/bfcl_qwen25_05b/ckpts/step-200/</code> 是标准 HF 模型目录，可以直接用 <code>AutoModelForCausalLM.from_pretrained(...)</code> 加载评测。
+</p>
+
+</div>
+</body>
+</html>

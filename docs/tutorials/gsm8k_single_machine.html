@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>viberl · GSM8K 单机训练教程</title>
+<style>
+:root {
+  --bg: #fbfaf7;
+  --panel: #ffffff;
+  --text: #2d3748;
+  --muted: #718096;
+  --h1: #1a365d;
+  --h2: #2b6cb0;
+  --h3: #2c7a7b;
+  --code-bg: #edf2f7;
+  --code-text: #2d3748;
+  --inline-bg: #e6fffa;
+  --inline-text: #234e52;
+  --link: #3182ce;
+  --tip-bg: #f0fff4;
+  --tip-border: #38a169;
+  --warn-bg: #fffaf0;
+  --warn-border: #d69e2e;
+  --note-bg: #ebf8ff;
+  --note-border: #3182ce;
+  --border: #e2e8f0;
+}
+* { box-sizing: border-box; }
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", Helvetica, Arial, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  line-height: 1.8;
+  margin: 0;
+  padding: 0 0 80px 0;
+  font-size: 16px;
+}
+.wrap { max-width: 880px; margin: 0 auto; padding: 48px 32px; }
+h1 { color: var(--h1); font-size: 2.2rem; margin: 0 0 8px 0; font-weight: 700; letter-spacing: -0.01em; }
+.sub { color: var(--muted); font-size: 1.05rem; margin-bottom: 32px; }
+h2 { color: var(--h2); font-size: 1.4rem; margin: 48px 0 16px 0; padding-bottom: 8px; border-bottom: 2px solid var(--border); font-weight: 650; }
+h3 { color: var(--h3); font-size: 1.1rem; margin: 24px 0 8px 0; font-weight: 600; }
+p { margin: 12px 0; }
+a { color: var(--link); text-decoration: none; }
+a:hover { text-decoration: underline; }
+ul, ol { margin: 8px 0; padding-left: 28px; }
+li { margin: 4px 0; }
+code { background: var(--inline-bg); color: var(--inline-text); padding: 2px 6px; border-radius: 4px; font-family: "SF Mono", Menlo, Monaco, Consolas, monospace; font-size: 0.9em; }
+pre { background: var(--code-bg); color: var(--code-text); padding: 16px 18px; border-radius: 8px; overflow-x: auto; border: 1px solid var(--border); margin: 16px 0; font-family: "SF Mono", Menlo, Monaco, Consolas, monospace; font-size: 0.88em; line-height: 1.55; }
+pre code { background: transparent; color: inherit; padding: 0; font-size: inherit; }
+.callout { margin: 20px 0; padding: 14px 18px; border-left: 4px solid; border-radius: 4px; font-size: 0.95em; }
+.tip { background: var(--tip-bg); border-color: var(--tip-border); }
+.warn { background: var(--warn-bg); border-color: var(--warn-border); }
+.note { background: var(--note-bg); border-color: var(--note-border); }
+.callout strong { display: block; margin-bottom: 4px; }
+table { border-collapse: collapse; width: 100%; margin: 16px 0; font-size: 0.92em; }
+th, td { text-align: left; padding: 8px 12px; border: 1px solid var(--border); }
+th { background: #f7fafc; font-weight: 600; }
+.toc { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 18px 22px; margin: 24px 0 36px 0; }
+.toc-title { font-weight: 600; color: var(--h2); margin-bottom: 8px; }
+.toc ol { margin: 0; padding-left: 22px; }
+.toc li { margin: 2px 0; }
+.tag { display: inline-block; background: #e6fffa; color: #234e52; padding: 2px 10px; border-radius: 12px; font-size: 0.78em; font-weight: 600; margin-right: 6px; vertical-align: middle; }
+hr { border: none; border-top: 1px solid var(--border); margin: 40px 0; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<h1>GSM8K · 单机训练教程</h1>
+<div class="sub">
+  <span class="tag">GSM8K</span><span class="tag">单机</span><span class="tag">vLLM + FSDP2</span>
+  在一台机器上跑通 GSM8K 数学题 GRPO 训练的逐步指南。假设 <code>viberl/</code> 文件夹已经存在，但环境还没装。
+</div>
+
+<div class="toc">
+  <div class="toc-title">目录</div>
+  <ol>
+    <li><a href="#prereq">硬件与系统前置条件</a></li>
+    <li><a href="#uv">安装 <code>uv</code></a></li>
+    <li><a href="#sync">安装 viberl 及其依赖</a></li>
+    <li><a href="#verify">验证安装是否成功</a></li>
+    <li><a href="#config">阅读 config 文件</a></li>
+    <li><a href="#launch">启动训练</a></li>
+    <li><a href="#monitor">观察训练进度</a></li>
+    <li><a href="#troubleshoot">常见故障排查</a></li>
+  </ol>
+</div>
+
+<h2 id="prereq">1. 硬件与系统前置条件</h2>
+
+<p>在装任何东西之前，先确认机器满足以下条件：</p>
+
+<ul>
+  <li><strong>操作系统</strong>：Linux x86_64（Ubuntu 22.04 或更新版本是测试得最多的）。vLLM 没有 macOS / Windows wheel；纯 CPU 的 macOS 可以跑测试，但跑不了本教程。</li>
+  <li><strong>GPU</strong>：至少一块 NVIDIA 显卡，显存 ≥ 24 GB。仓库里 <code>examples/gsm8k/config.yaml</code> 默认用单机两块卡（vLLM 用 TP=2）。如果只有一块 24 GB 卡，把 <code>inference.tensor_parallel_size</code> 调成 <code>1</code> 即可。</li>
+  <li><strong>CUDA 驱动</strong>：≥ 12.1。用 <code>nvidia-smi</code> 查看右上角的 "CUDA Version" 一行——这是驱动支持的最高版本，必须 ≥ 12.1（我们不需要你单独装 CUDA Toolkit）。</li>
+  <li><strong>Python</strong>：3.12（已在 <code>.python-version</code> 里钉死）。<code>uv</code> 会自动管理这个，你不需要系统里已有 Python 3.12。</li>
+  <li><strong>磁盘空间</strong>：<code>$HOME</code> 下大约 30 GB 可用（模型 + 数据集缓存 + 虚拟环境）。</li>
+  <li><strong>网络</strong>：能 HTTPS 访问 <code>huggingface.co</code> 和 <code>pypi.org</code>。第一次启动会下载模型与 GSM8K 数据集。</li>
+</ul>
+
+<div class="callout warn">
+  <strong>为什么不用 <code>conda</code> / <code>pip</code>？</strong>
+  我们统一用 <code>uv</code>，因为仓库里的 <code>uv.lock</code> 把每个传递依赖的精确版本都钉死了。直接 <code>pip install -e .</code> 每次都重新解析，之前有用户因为某个间接依赖的 API 突变而踩坑。
+</div>
+
+<h2 id="uv">2. 安装 <code>uv</code></h2>
+
+<p>如果你的机器上还没有 <code>uv</code>：</p>
+
+<pre><code>curl -LsSf https://astral.sh/uv/install.sh | sh
+# 重启 shell，或者手动 source 一下：
+source $HOME/.local/bin/env</code></pre>
+
+<p>验证：</p>
+
+<pre><code>uv --version
+# 期望输出：uv 0.4.x 或更新</code></pre>
+
+<h2 id="sync">3. 安装 viberl 及其依赖</h2>
+
+<p>进入 <code>viberl/</code> 文件夹：</p>
+
+<pre><code>cd viberl
+uv sync --extra vllm --extra dev</code></pre>
+
+<p>这一步会做的事情：</p>
+
+<ul>
+  <li>在当前目录创建 <code>./.venv/</code>，里面是 Python 3.12。</li>
+  <li>按 <code>uv.lock</code> 的钉死版本装：<code>torch 2.9.0</code>、<code>transformers 4.57.6</code>、<code>vllm 0.12.0</code>、<code>pydantic 2.13.2</code>，外加 dev 工具（<code>pytest</code>、<code>hypothesis</code>、<code>ruff</code>、<code>mypy</code>）。</li>
+  <li>把 viberl 自身以可编辑模式装上，注册 <code>viberl</code> 命令行工具。</li>
+</ul>
+
+<div class="callout note">
+  <strong>这一步要多久？</strong>
+  正常网速大约 5–10 分钟。<code>vllm</code> 一个 wheel 就有几百 MB（里面是编译好的 CUDA kernel），<code>torch 2.9</code> 又是 ~3 GB。绝大多数时间花在下载和首次解压上。
+</div>
+
+<p>如果你还要跑 LoRA 训练，加 <code>lora</code> extra：</p>
+
+<pre><code>uv sync --extra vllm --extra dev --extra lora</code></pre>
+
+<h2 id="verify">4. 验证安装是否成功</h2>
+
+<pre><code>uv run viberl doctor</code></pre>
+
+<p>这会打印关键库的版本和 GPU 数量。健康的输出大致是这样：</p>
+
+<pre><code>viberl         0.1.0
+python         3.12.x
+torch          2.9.0
+transformers   4.57.6
+vllm           0.12.0
+gpus           2 (NVIDIA H100 80GB, NVIDIA H100 80GB)</code></pre>
+
+<p>如果 <code>vllm</code> 显示 <em>missing</em>，说明 <code>uv sync</code> 没装上 <code>--extra vllm</code>，重新跑一遍。</p>
+
+<p>你也可以跑一遍 CPU 测试套件，确认环境本身没问题：</p>
+
+<pre><code>uv run pytest tests/ -q</code></pre>
+
+<p>所有测试应该在 90 秒内通过。</p>
+
+<h2 id="config">5. 阅读 config 文件</h2>
+
+<p>打开 <code>examples/gsm8k/config.yaml</code>。单机训练你最需要关注的几个旋钮：</p>
+
+<table>
+  <tr><th>字段</th><th>默认值</th><th>含义</th></tr>
+  <tr><td><code>model.name</code></td><td><code>Qwen/Qwen2.5-0.5B-Instruct</code></td><td>HuggingFace 仓库 id。0.5B 单卡 24 GB 就够；显存更大可以换 1.5B / 7B。</td></tr>
+  <tr><td><code>training.num_gpus</code></td><td><code>1</code></td><td>训练（FSDP2）使用的 GPU 数量。0.5B 单卡足够。</td></tr>
+  <tr><td><code>inference.tensor_parallel_size</code></td><td><code>2</code></td><td>vLLM 推理用的 GPU 数量。只有一块卡就改成 <code>1</code>。</td></tr>
+  <tr><td><code>inference.gpu_memory_utilization</code></td><td><code>0.80</code></td><td>vLLM KV 缓存占用比例。当训练和推理共用同一块卡时调低（例如 <code>0.55</code>）。</td></tr>
+  <tr><td><code>rollout.num_rollouts_per_step</code></td><td><code>64</code></td><td>每个优化器步之前 buffer 收集的 trajectory 数量。</td></tr>
+  <tr><td><code>training.num_steps</code></td><td><code>200</code></td><td>总优化器步数。GSM8K 上 200 步足够看到明显的 reward 提升。</td></tr>
+</table>
+
+<div class="callout tip">
+  <strong>只有一块 GPU？</strong>
+  不用改 YAML，命令行临时覆盖就行：
+  <pre><code>uv run viberl train examples/gsm8k/config.yaml \
+  --inference.tensor_parallel_size 1 \
+  --inference.gpu_memory_utilization 0.55</code></pre>
+</div>
+
+<h2 id="launch">6. 启动训练</h2>
+
+<p>双卡机器，使用默认 config：</p>
+
+<pre><code>uv run viberl train examples/gsm8k/config.yaml</code></pre>
+
+<p>启动时你会按顺序看到：</p>
+
+<ol>
+  <li><strong>模型下载</strong>（Qwen2.5-0.5B 大约 1 分钟）：<code>~/.cache/huggingface/hub</code> 里开始填东西。</li>
+  <li><strong>vLLM 引擎初始化</strong>（约 30 秒）：先打印 <code>vLLM is using nccl==…</code>，然后是 KV 缓存分配的日志。</li>
+  <li><strong>训练侧 FSDP2 包装</strong>（约 10 秒）。</li>
+  <li><strong>开始 rollout</strong>：日志里能看到 <code>scheduler: ep ID … reward=0.0</code> 这类行。</li>
+  <li><strong>每个优化器步的指标</strong>：
+    <pre><code>[viberl] step=0 | buffer/size=64 | buffer/mean_reward=0.18 | policy_loss=0.043 | mean_kl=0.001 | lr=5.0e-7</code></pre>
+  </li>
+</ol>
+
+<p>双卡 H100 上，0.5B 模型一个 step 大约 6–10 秒。200 步合计约 25–35 分钟。</p>
+
+<div class="callout note">
+  <strong>"在正常工作"长什么样</strong>：
+  <code>buffer/mean_reward</code> 从初始策略的 ~0.15–0.25 在 100 步内爬到 0.45–0.65；<code>mean_kl</code> 维持在 0.05 以下。如果 <code>mean_kl</code> 突然冲到 0.5 以上，说明策略偏离过快——把 <code>training.learning_rate</code> 调小一半。
+</div>
+
+<h2 id="monitor">7. 观察训练进度</h2>
+
+<p>指标会实时写到 <code>runs/gsm8k_qwen25_05b/metrics.jsonl</code>，每行一个 JSON。简单查看：</p>
+
+<pre><code># 最新一步的指标
+tail -1 runs/gsm8k_qwen25_05b/metrics.jsonl | jq
+
+# 用 Python 把 reward 序列拉出来
+uv run python -c "
+import json
+for line in open('runs/gsm8k_qwen25_05b/metrics.jsonl'):
+    d = json.loads(line)
+    print(d.get('step'), d.get('buffer/mean_reward'))
+"</code></pre>
+
+<p>checkpoint 默认每 100 步保存一次，存放在 <code>runs/gsm8k_qwen25_05b/ckpts/step-N/</code>（由 <code>observability.save_every_n_steps</code> 控制）。</p>
+
+<p>想用 Weights &amp; Biases 看曲线？在 config 里打开：</p>
+
+<pre><code>observability:
+  wandb_enabled: true
+  wandb_project: viberl-gsm8k</code></pre>
+
+<p>然后训练开始前先 <code>wandb login</code> 一次。</p>
+
+<h2 id="troubleshoot">8. 常见故障排查</h2>
+
+<h3>vLLM 启动时 OOM</h3>
+<p>vLLM 默认会一次性占用 80% 显存。在 24 GB 卡上和训练共用时，调低这两项：</p>
+<pre><code>--inference.gpu_memory_utilization 0.50 \
+--inference.max_model_len 2048</code></pre>
+
+<h3>训练 step 时 OOM</h3>
+<p>把 microbatch 缩小，同时把累积步数翻倍以保持有效 batch 不变：</p>
+<pre><code>--training.micro_batch_size 2 \
+--training.gradient_accumulation_steps 4   # 有效 batch 仍然 = 8</code></pre>
+
+<h3>NCCL 在启动时卡住</h3>
+<p>大概率是主机防火墙或者 <code>NCCL_P2P_DISABLE</code> 配置不一致。单机情况下试试：</p>
+<pre><code>NCCL_P2P_DISABLE=1 NCCL_IB_DISABLE=1 uv run viberl train examples/gsm8k/config.yaml</code></pre>
+
+<h3>HuggingFace 下载卡住或者 401</h3>
+<p>有些 Qwen 变体是 gated 的。<code>Qwen2.5-0.5B-Instruct</code> 是开放的。如果你换成 gated 模型（比如 Llama-3 系列），先 <code>huggingface-cli login</code> 用你的 token 登录一次。</p>
+
+<h3>找不到 <code>viberl</code> 命令</h3>
+<p>你忘了加 <code>uv run</code> 前缀。要么每个命令都用 <code>uv run</code>，要么先激活 venv：</p>
+<pre><code>source .venv/bin/activate
+viberl train examples/gsm8k/config.yaml</code></pre>
+
+<hr>
+
+<p style="color:var(--muted); font-size:0.9em; text-align:center;">
+  训练跑完后，<code>runs/gsm8k_qwen25_05b/ckpts/step-200/</code> 是一个标准的 HF 模型目录——直接用 <code>AutoModelForCausalLM.from_pretrained(...)</code> 就能加载评测。
+</p>
+
+</div>
+</body>
+</html>

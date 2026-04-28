@@ -1,0 +1,74 @@
+# BFCL-style multi-turn tool-calling training config.
+#
+# Tested target: an 8×H100 node with Qwen2.5-0.5B-Instruct. Efficient-enough
+# layout for Phase 0.5:
+#   - vLLM uses 2 GPUs with tensor_parallel_size=2 (fast inference)
+#   - Training uses the remaining GPUs as a single-rank plain-PyTorch
+#     process (0.5B easily fits on one GPU; FSDP2 multi-GPU wrapping is
+#     Phase-1 work, not needed at this model size).
+#
+# Prerequisites: `pip install -e ".[vllm]"`, CUDA drivers, network access
+# to download the model.
+#
+# Run:
+#   viberl train examples/bfcl/config.yaml
+#
+# See examples/bfcl/run.py for the agent implementation.
+
+model:
+  name: "Qwen/Qwen2.5-0.5B-Instruct"
+  trust_remote_code: false
+  dtype: "bfloat16"
+
+training:
+  backend: "fsdp2"
+  num_gpus: 1                       # single-GPU training is enough for 0.5B
+  learning_rate: 5.0e-7             # TODO: verify on real data
+  weight_decay: 0.0
+  grad_clip: 1.0
+  micro_batch_size: 4
+  gradient_accumulation_steps: 2    # effective batch = 8
+  num_steps: 200
+  warmup_steps: 10
+  seed: 42
+
+inference:
+  engine: "vllm"
+  weight_sync: "colocated_state_dict"   # real in-process handoff; policy actually updates
+  # ``tensor_parallel_size`` MUST be ≤ ``training.num_gpus``. For 0.5B
+  # on one GPU, TP=1 is enough; bump to 2 only after also raising
+  # ``training.num_gpus`` to 2.
+  tensor_parallel_size: 1
+  gpu_memory_utilization: 0.55
+  max_model_len: 4096
+  enable_prefix_caching: true
+
+rollout:
+  num_rollouts_per_step: 64
+  group_size: 8                     # completions per prompt used for GRPO grouping
+  max_response_tokens: 512
+  temperature: 0.7
+  top_p: 0.95
+  max_turns: 4
+  max_staleness_steps: 4
+
+loss:
+  flavor: "grpo"
+  is_correction: "tis"
+  clip_ratio: 0.2
+  tis_max_ratio: 2.0
+  kl_coef: 0.01
+  kl_type: "k3"
+  advantage_normalize: true
+
+env:
+  name: "bfcl"
+  split: "train"
+  seed: 42
+
+observability:
+  run_name: "bfcl_qwen25_05b"
+  output_dir: "runs"
+  wandb_enabled: false
+  log_every_n_steps: 1
+  save_every_n_steps: 50
